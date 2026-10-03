@@ -1,0 +1,11 @@
+chromadb
+watchdog
+fastapi
+uvicorn
+streamlit
+python-frontmatter
+sentence-transformers
+torch
+python-dotenv
+pydantic
+numpy
