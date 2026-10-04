@@ -48,18 +48,18 @@ def load_models(refresh: bool = False) -> dict:
                 "warning": "모델 목록에 연결할 수 없습니다. 목록을 새로고침해 주세요."}
 
 
-def ask_api(question: str, mode: str = "diary", on_retrieved=None, history=(), workspace_id=None, model=None) -> dict:
+def ask_api(question: str, mode: str = "diary", on_retrieved=None, history=(), workspace_id=None, model=None, conversation_id=None) -> dict:
     """Return an assistant message, including recoverable API errors."""
     request = Request(
         f"{API_BASE_URL}/ask/stream",
-        data=json.dumps({"question": question, "mode": mode, "workspace_id": workspace_id, "model": model,
+        data=json.dumps({"question": question, "mode": mode, "workspace_id": workspace_id, "model": model, "conversation_id":conversation_id,
                          "history": [{"role": m["role"], "content": m["content"][:4000]}
                                      for m in history if not m.get("error")][-12:]}).encode("utf-8"),
         headers={"Content-Type": "application/json"},
         method="POST",
     )
     try:
-        with urlopen(request, timeout=3600 if workspace_id else 300) as response:
+        with urlopen(request, timeout=3600 if workspace_id or conversation_id else 300) as response:
             payload = None
             for line in response:
                 event = json.loads(line)
@@ -235,10 +235,24 @@ with st.sidebar:
     st.session_state.messages = conversations.load(current_id)["messages"]
     st.divider()
     with st.expander("작업 설정", icon=":material/tune:"):
-        create_files = st.toggle("파일 생성·수정", value=False)
-        st.caption("켜면 이 대화의 작업 폴더에 파일을 만들고 수정할 수 있습니다.")
-        if create_files:
-            st.caption(f"저장 위치: ~/Desktop/SecondBrain/{current_id}")
+        st.caption("제작·수정 요청은 자동으로 OpenCode에 전달합니다. 평소 대화창에서 요청하세요.")
+        with st.form('project_folder'):
+            project_name = st.text_input('프로젝트 이름',placeholder='blog-automation')
+            project_path = st.text_input('서버의 프로젝트 폴더 경로',placeholder='/Users/yourname/projects/blog')
+            register = st.form_submit_button('폴더 등록 · 파일 분석',disabled=busy)
+        if register:
+            try:
+                req = Request(f'{API_BASE_URL}/projects/register',data=json.dumps(
+                    {'project_name':project_name,'path':project_path}).encode(),headers={'Content-Type':'application/json'})
+                with st.spinner('프로젝트 파일을 분석하고 있습니다.'), urlopen(req,timeout=3600) as response:
+                    result = json.load(response)
+                st.success(f"등록 완료 · {result['analyzed']}개 파일 분석")
+                with st.expander('파일별 분석 결과'):
+                    for item in result['files']:
+                        st.write(item['path'])
+                        st.caption(item['summary'])
+            except (OSError,ValueError):
+                st.error('폴더 등록에 실패했습니다. 경로와 개발 백엔드 상태를 확인해주세요.')
     st.caption("● API 연결됨" if st.session_state.api_connected else "○ API 연결 안됨")
     live_clock()
 
@@ -304,7 +318,7 @@ with chat_scroll:
     for message in st.session_state.messages:
         render_message(message)
 
-question = st.chat_input("내 자료에 물어보세요…" if not create_files else "질문하거나 만들고 싶은 파일을 설명해 주세요…",
+question = st.chat_input("내 자료에 물어보거나, 프로젝트 수정을 요청하세요…",
                          disabled=busy or not valid_model) or suggestion
 if question:
     if show_graph:
@@ -319,7 +333,7 @@ if question:
     conversations.save(current_id, st.session_state.messages)
     from functools import partial
     request = partial(ask_api, question.strip(), mode, history=history,
-                      workspace_id=current_id if create_files else None, model=selected_model)
+                      conversation_id=current_id, model=selected_model)
     st.session_state.pending_request = st.session_state.request_queue.submit(
         conversations, current_id, list(st.session_state.messages), request)
     st.rerun()

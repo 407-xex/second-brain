@@ -1,5 +1,21 @@
 # Second Brain RAG
 
+## Version 2
+
+기존 대시보드(`http://127.0.0.1:8501`)에서 개발 요청을 입력하면 내부
+오케스트레이터가 프로젝트를 선택하고 OpenCode를 실행합니다. 폴더 등록과
+파일 분석은 사이드바의 작업 설정에서 진행합니다.
+
+기존 API와 대시보드 외에 내부 개발 백엔드를 함께 실행해야 합니다.
+`second-brain-orchestrator/README.md`의 설치·환경 설정 후 해당 디렉터리에서:
+
+```bash
+.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8001 --workers 1
+```
+
+기본 내부 주소는 `http://127.0.0.1:8001`이며 메인 서버 환경변수
+`ORCHESTRATOR_URL`로 변경할 수 있습니다. 사용자 대화는 계속 8501에서 진행합니다.
+
 Obsidian 일기와 학습 자료를 검색해 질문에 답하는 개인용 RAG(Retrieval-Augmented Generation) 서비스입니다. FastAPI가 검색과 답변 생성을 처리하고, Streamlit 대시보드에서 대화와 기억 그래프를 제공합니다.
 
 ## 주요 기능

@@ -56,12 +56,36 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="Second Brain RAG", lifespan=lifespan)
 
 
+class ProjectFolder(BaseModel):
+    project_name: str = Field(pattern=r'^[a-z0-9][a-z0-9_-]{0,63}$')
+    path: str = Field(min_length=1)
+
+
+@app.get('/projects')
+def project_list():
+    from llm.orchestrator_bridge import call
+    try:
+        return call('/projects')
+    except RuntimeError as exc:
+        raise HTTPException(502,str(exc)) from exc
+
+
+@app.post('/projects/register')
+def project_register(body: ProjectFolder):
+    from llm.orchestrator_bridge import call
+    try:
+        return call('/projects/register',body.model_dump())
+    except RuntimeError as exc:
+        raise HTTPException(502,str(exc)) from exc
+
+
 class HistoryMessage(BaseModel):
     role: Literal["user", "assistant"]
     content: str = Field(max_length=4000)
 
 
 class AskRequest(BaseModel):
+    conversation_id: str | None = Field(default=None, pattern=r'^[a-f0-9]{32}$')
     model_config = ConfigDict(extra="forbid")
     mode: Literal["diary", "study"] = "diary"
     question: str = Field(min_length=1)
@@ -195,6 +219,15 @@ def ask(body: AskRequest, request: Request) -> AskResponse:
 
 
 def _ask_serial(body: AskRequest, request: Request, on_retrieved=None) -> AskResponse:
+    if body.conversation_id:
+        from llm.orchestrator_bridge import call
+        try:
+            routed = call('/dispatch', {'conversation_id':body.conversation_id,'message':body.question,
+                                        'history':[m.model_dump() for m in body.history]})
+        except RuntimeError as exc:
+            raise HTTPException(502,str(exc)) from exc
+        if routed.get('handled'):
+            return AskResponse(answer=routed['reply'],sources=[])
     now = local_now()
     clock_question = re.sub(r"\s+", "", body.question)
     if (re.search(r"몇시|몇월|며칠|몇일|무슨요일|무슨날|몇년도|몇년|날짜|현재시간|지금시간|현재시각", clock_question)

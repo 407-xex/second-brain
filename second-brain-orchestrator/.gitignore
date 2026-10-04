@@ -1,0 +1,14 @@
+.env
+.env.*
+!.env.example
+*.db
+*.db-*
+*.sqlite*
+*.log
+.venv/
+__pycache__/
+*.pyc
+/data/
+/projects/
+/VERIFICATION.md
+/audit_secrets.py

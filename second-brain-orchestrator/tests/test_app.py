@@ -1,0 +1,80 @@
+import asyncio
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+from fastapi.testclient import TestClient
+from openai.types.chat import ChatCompletionMessage
+
+from app.config import Settings
+from app.database import Database
+from app.main import create_app
+from app.runner import Runner
+
+
+def response(content=None, calls=None):
+    return SimpleNamespace(choices=[SimpleNamespace(message=ChatCompletionMessage(
+        role="assistant", content=content, tool_calls=calls))])
+
+
+class Tests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        self.settings = Settings("test", "test-model", self.root / "data/db.sqlite", self.root / "projects")
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def test_chat_and_history_and_unknown_id(self):
+        client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(
+            create=AsyncMock(return_value=response("안녕하세요")))))
+        with TestClient(create_app(self.settings, client)) as api:
+            result = api.post("/chat", json={"message": "안녕"}).json()
+            self.assertEqual(result["runs"], [])
+            identifier = result["conversation_id"]
+            api.post("/chat", json={"message": "이어서", "conversation_id": identifier})
+            self.assertEqual(len(api.app.state.service.database.history(identifier)), 4)
+            self.assertEqual(api.post("/chat", json={"message": " "}).status_code, 422)
+            self.assertEqual(api.post("/chat", json={"message": "x", "conversation_id": "f" * 32}).status_code, 404)
+
+    def test_tool_result_is_sent_back_to_openai(self):
+        calls = [{"id": "call_1", "type": "function", "function": {
+            "name": "run_opencode", "arguments": json.dumps({"project_name": "demo", "spec": "Build a script"})}}]
+        create = AsyncMock(side_effect=[response(calls=calls), response("완료했습니다")])
+        client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+        with TestClient(create_app(self.settings, client)) as api:
+            api.app.state.service.runner.run = AsyncMock(return_value={"status": "success", "output": "tests passed"})
+            api.app.state.service.selection.choose = AsyncMock(return_value=({'project_name': 'demo', 'spec': 'Build a script', '_description': None}, None))
+            result = api.post("/chat", json={"message": "만들어줘"}).json()
+            self.assertEqual(result["reply"], "완료했습니다")
+            sent = create.call_args.kwargs
+            self.assertEqual(sent["tool_choice"], "none")
+            self.assertIn("tests passed", sent["messages"][-1]["content"])
+
+    def test_real_subprocess_reuses_folder_and_handles_errors(self):
+        async def run():
+            from dataclasses import replace
+            db = Database(self.settings.database)
+            cid = db.conversation()
+            binary = self.root / "fake-opencode"
+            binary.write_text(f"#!{sys.executable}\nfrom pathlib import Path\nimport sys\np=Path('count.txt')\np.write_text(str(int(p.read_text())+1) if p.exists() else '1')\nprint(Path(sys.argv[-1]).read_text())\n")
+            binary.chmod(0o700)
+            runner = Runner(replace(self.settings, binary=str(binary)), db)
+            self.assertEqual((await runner.run(cid, "demo", "first"))["status"], "success")
+            self.assertEqual((await runner.run(cid, "demo", "second"))["status"], "success")
+            self.assertEqual((self.settings.projects / "demo/count.txt").read_text(), "2")
+            self.assertEqual(len(db.projects()), 1)
+            self.assertEqual((await runner.run(cid, "../bad", "x"))["status"], "error")
+            missing = Runner(replace(self.settings, binary=str(self.root / "missing")), db)
+            self.assertEqual((await missing.run(cid, "demo", "x"))["status"], "not_installed")
+            binary.write_text(f"#!{sys.executable}\nimport time\ntime.sleep(10)\n")
+            slow = Runner(replace(self.settings, binary=str(binary), code_timeout=.05), db)
+            self.assertEqual((await slow.run(cid, "demo", "x"))["status"], "timeout")
+            binary.write_text(f"#!{sys.executable}\nimport sys\nsys.exit(2)\n")
+            self.assertEqual((await runner.run(cid, "demo", "x"))["returncode"], 2)
+        asyncio.run(run())
