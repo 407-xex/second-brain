@@ -56,6 +56,28 @@ class Tests(unittest.TestCase):
             self.assertEqual(sent["tool_choice"], "none")
             self.assertIn("tests passed", sent["messages"][-1]["content"])
 
+    def test_select_folder_uses_finder_picker(self):
+        client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(
+            create=AsyncMock(return_value=response("안녕하세요")))))
+        chosen = self.root / "chosen-project"
+        chosen.mkdir()
+        picker = SimpleNamespace(choose=AsyncMock(return_value=chosen))
+        with TestClient(create_app(self.settings, client, picker)) as api:
+            api.app.state.catalog.select = AsyncMock(return_value={"analyzed": 2, "skipped": 1, "files": []})
+            result = api.post("/projects/select-folder")
+            self.assertEqual(result.status_code, 200)
+            self.assertEqual(result.json()["analyzed"], 2)
+            api.app.state.catalog.select.assert_awaited_once_with(chosen)
+
+    def test_select_folder_handles_cancellation(self):
+        client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(
+            create=AsyncMock(return_value=response("안녕하세요")))))
+        picker = SimpleNamespace(choose=AsyncMock(return_value=None))
+        with TestClient(create_app(self.settings, client, picker)) as api:
+            result = api.post("/projects/select-folder", json={"project_name": "demo"})
+            self.assertEqual(result.status_code, 409)
+            self.assertIn("취소", result.json()["detail"])
+
     def test_real_subprocess_reuses_folder_and_handles_errors(self):
         async def run():
             from dataclasses import replace

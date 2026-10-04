@@ -33,6 +33,8 @@ class Database:
                 db.execute("ALTER TABLE projects ADD COLUMN description TEXT NOT NULL DEFAULT ''")
             db.execute("CREATE TABLE IF NOT EXISTS project_selection (conversation_id TEXT PRIMARY KEY, payload TEXT NOT NULL)")
             db.execute("CREATE TABLE IF NOT EXISTS file_catalog (project_name TEXT, path TEXT, digest TEXT, summary TEXT, PRIMARY KEY(project_name,path))")
+            if 'analysis' not in {r['name'] for r in db.execute('PRAGMA table_info(file_catalog)')}:
+                db.execute("ALTER TABLE file_catalog ADD COLUMN analysis TEXT NOT NULL DEFAULT '{}'")
 
     def register(self, name, path):
         with self.connect() as db:
@@ -43,11 +45,12 @@ class Database:
 
     def files(self, name):
         with self.connect() as db:
-            return [dict(r) for r in db.execute('SELECT path,digest,summary FROM file_catalog WHERE project_name=? ORDER BY path', (name,))]
+            return [{**dict(r), 'analysis':json.loads(r['analysis'])} for r in db.execute('SELECT path,digest,summary,analysis FROM file_catalog WHERE project_name=? ORDER BY path', (name,))]
 
-    def save_file(self, name, path, digest, summary):
+    def save_file(self, name, path, digest, summary, analysis=None):
         with self.connect() as db:
-            db.execute('INSERT OR REPLACE INTO file_catalog VALUES (?,?,?,?)', (name,path,digest,redact(summary)))
+            db.execute('INSERT OR REPLACE INTO file_catalog(project_name,path,digest,summary,analysis) VALUES (?,?,?,?,?)',
+                       (name,path,digest,redact(summary),json.dumps(redact(analysis or {}),ensure_ascii=False)))
 
     def selection(self, identifier):
         with self.connect() as db:

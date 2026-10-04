@@ -1,4 +1,6 @@
 import asyncio
+from typing import Literal
+from .workflow import Workflow
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException
@@ -7,11 +9,10 @@ from pydantic import BaseModel, Field, field_validator
 
 from .config import Settings
 from .database import Database
+from .finder import FolderPicker
 from .runner import Runner
 from .service import Service
 from .catalog import Catalog
-from fastapi.responses import FileResponse
-from pathlib import Path
 from openai import OpenAIError
 
 
@@ -21,6 +22,8 @@ class FolderRequest(BaseModel):
 
 
 class DispatchRequest(BaseModel):
+    work_mode: Literal['discuss','execute'] = 'discuss'
+    approval_id: str | None = None
     conversation_id: str = Field(pattern=r'^[a-f0-9]{32}$')
     message: str = Field(min_length=1,max_length=20000)
     history: list[dict] = Field(default_factory=list,max_length=12)
@@ -38,7 +41,7 @@ class ChatRequest(BaseModel):
         return value.strip()
 
 
-def create_app(settings=None, client=None):
+def create_app(settings=None, client=None, folder_picker=None):
     @asynccontextmanager
     async def lifespan(app):
         config = settings or Settings.load()
@@ -51,6 +54,8 @@ def create_app(settings=None, client=None):
             db.execute('CREATE TABLE IF NOT EXISTS brain_conversations (brain_id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL)')
         app.state.service = Service(config, database, Runner(config, database), provider)
         app.state.catalog = Catalog(config, database, provider)
+        app.state.workflow = Workflow(app.state.service, app.state.catalog)
+        app.state.folder_picker = folder_picker or FolderPicker()
         yield
         tasks = list(app.state.service.tasks)
         for task in tasks:
@@ -61,13 +66,14 @@ def create_app(settings=None, client=None):
 
     app = FastAPI(title="Second Brain Orchestrator", version="1.0.0", lifespan=lifespan)
 
-    @app.get('/')
-    def index():
-        return FileResponse(Path(__file__).with_name('index.html'))
-
     @app.get('/projects')
     def projects():
         return app.state.service.database.projects()
+
+    @app.get('/project-graph')
+    def project_graph():
+        from .project_graph import build
+        return build(app.state.service.database)
 
     @app.get('/projects/{name}/files')
     def files(name: str):
@@ -77,13 +83,52 @@ def create_app(settings=None, client=None):
     async def register(body: FolderRequest):
         try:
             return await app.state.catalog.scan(body.project_name, body.path)
-        except (OSError, ValueError):
-            raise HTTPException(400, '폴더 경로와 프로젝트 이름을 확인해주세요. 분석이 일부 저장됐을 수 있습니다.') from None
+        except ValueError as exc:
+            from .redaction import redact
+            raise HTTPException(400, redact(str(exc))) from None
+        except OSError:
+            raise HTTPException(400, '폴더를 읽을 수 없습니다. 존재 여부와 접근 권한을 확인해주세요.') from None
+        except OpenAIError:
+            raise HTTPException(502, '분석 API 호출에 실패했습니다. 다시 실행하면 저장된 분석 이후부터 진행합니다.') from None
+
+    @app.post('/projects/select-folder')
+    async def select_folder():
+        try:
+            path = await app.state.folder_picker.choose()
+            if path is None:
+                raise HTTPException(409, '폴더 선택을 취소했습니다.')
+            return await app.state.catalog.select(path)
+        except ValueError as exc:
+            from .redaction import redact
+            raise HTTPException(400, redact(str(exc))) from None
+        except OSError:
+            raise HTTPException(400, '폴더를 읽을 수 없습니다. 존재 여부와 접근 권한을 확인해주세요.') from None
+        except RuntimeError as exc:
+            raise HTTPException(503, str(exc)) from None
         except OpenAIError:
             raise HTTPException(502, '분석 API 호출에 실패했습니다. 다시 실행하면 저장된 분석 이후부터 진행합니다.') from None
 
     @app.post('/dispatch')
     async def dispatch(body: DispatchRequest):
+        try:
+            return await app.state.workflow.dispatch(body)
+        except (OpenAIError,ValueError,OSError):
+            raise HTTPException(502,'프로젝트 분석 또는 검토에 실패했습니다. 실행 결과는 작업 기록에서 확인해주세요.') from None
+
+    @app.get('/conversation-project/{identifier}')
+    def bound_project(identifier: str):
+        return app.state.workflow.state(identifier)
+
+    @app.post('/conversation-project/{identifier}')
+    async def bind_project(identifier: str, body: dict):
+        async with app.state.workflow.locks.setdefault(identifier, asyncio.Lock()):
+            try:
+                app.state.workflow.bind(identifier, body.get('project'))
+                return app.state.workflow.state(identifier)
+            except ValueError as exc:
+                raise HTTPException(400,str(exc)) from None
+
+    async def legacy_dispatch(body: DispatchRequest):
         service = app.state.service
         async with service.locks.setdefault('brain:'+body.conversation_id, asyncio.Lock()):
             with service.database.connect() as db:

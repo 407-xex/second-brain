@@ -70,6 +70,18 @@ def project_list():
         raise HTTPException(502,str(exc)) from exc
 
 
+@app.get('/conversation-project/{identifier}')
+def conversation_project(identifier: str):
+    from llm.orchestrator_bridge import call
+    return call('/conversation-project/'+identifier)
+
+
+@app.post('/conversation-project/{identifier}')
+def bind_conversation_project(identifier: str, body: dict):
+    from llm.orchestrator_bridge import call
+    return call('/conversation-project/'+identifier,body)
+
+
 @app.post('/projects/register')
 def project_register(body: ProjectFolder):
     from llm.orchestrator_bridge import call
@@ -79,12 +91,23 @@ def project_register(body: ProjectFolder):
         raise HTTPException(502,str(exc)) from exc
 
 
+@app.post('/projects/select-folder')
+def project_select_folder():
+    from llm.orchestrator_bridge import call
+    try:
+        return call('/projects/select-folder', {})
+    except RuntimeError as exc:
+        raise HTTPException(502, str(exc)) from exc
+
+
 class HistoryMessage(BaseModel):
     role: Literal["user", "assistant"]
     content: str = Field(max_length=4000)
 
 
 class AskRequest(BaseModel):
+    work_mode: Literal['discuss','execute'] = 'discuss'
+    approval_id: str | None = None
     conversation_id: str | None = Field(default=None, pattern=r'^[a-f0-9]{32}$')
     model_config = ConfigDict(extra="forbid")
     mode: Literal["diary", "study"] = "diary"
@@ -104,6 +127,7 @@ class AskRequest(BaseModel):
 
 
 class AskResponse(BaseModel):
+    approval_id: str | None = None
     answer: str
     sources: list[dict]
 
@@ -154,7 +178,13 @@ def get_store(request, mode):
 
 
 @app.get("/graph")
-def graph(request: Request, mode: Literal["diary", "study"] = "diary"):
+def graph(request: Request, mode: Literal["diary", "study", "projects"] = "diary"):
+    if mode == 'projects':
+        from llm.orchestrator_bridge import call
+        try:
+            return call('/project-graph')
+        except RuntimeError as exc:
+            raise HTTPException(502,str(exc)) from exc
     if not _request_lock.acquire(timeout=300):
         raise HTTPException(status_code=503, detail="앞선 요청을 처리 중입니다.")
     try:
@@ -223,11 +253,12 @@ def _ask_serial(body: AskRequest, request: Request, on_retrieved=None) -> AskRes
         from llm.orchestrator_bridge import call
         try:
             routed = call('/dispatch', {'conversation_id':body.conversation_id,'message':body.question,
+                                        'work_mode':body.work_mode,'approval_id':body.approval_id,
                                         'history':[m.model_dump() for m in body.history]})
         except RuntimeError as exc:
             raise HTTPException(502,str(exc)) from exc
         if routed.get('handled'):
-            return AskResponse(answer=routed['reply'],sources=[])
+            return AskResponse(answer=routed['reply'],sources=[],approval_id=routed.get('approval_id'))
     now = local_now()
     clock_question = re.sub(r"\s+", "", body.question)
     if (re.search(r"몇시|몇월|며칠|몇일|무슨요일|무슨날|몇년도|몇년|날짜|현재시간|지금시간|현재시각", clock_question)

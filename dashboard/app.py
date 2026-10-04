@@ -48,11 +48,12 @@ def load_models(refresh: bool = False) -> dict:
                 "warning": "모델 목록에 연결할 수 없습니다. 목록을 새로고침해 주세요."}
 
 
-def ask_api(question: str, mode: str = "diary", on_retrieved=None, history=(), workspace_id=None, model=None, conversation_id=None) -> dict:
+def ask_api(question: str, mode: str = "diary", on_retrieved=None, history=(), workspace_id=None, model=None, conversation_id=None, work_mode='discuss', approval_id=None) -> dict:
     """Return an assistant message, including recoverable API errors."""
     request = Request(
         f"{API_BASE_URL}/ask/stream",
         data=json.dumps({"question": question, "mode": mode, "workspace_id": workspace_id, "model": model, "conversation_id":conversation_id,
+                         "work_mode":work_mode,"approval_id":approval_id,
                          "history": [{"role": m["role"], "content": m["content"][:4000]}
                                      for m in history if not m.get("error")][-12:]}).encode("utf-8"),
         headers={"Content-Type": "application/json"},
@@ -75,7 +76,7 @@ def ask_api(question: str, mode: str = "diary", on_retrieved=None, history=(), w
         sources = payload.get("sources", [])
         if not isinstance(sources, list) or not all(isinstance(item, dict) for item in sources):
             raise ValueError("Invalid sources")
-        return {"role": "assistant", "content": payload["answer"], "sources": sources}
+        return {"role": "assistant", "content": payload["answer"], "sources": sources, "approval_id":payload.get('approval_id')}
     except HTTPError as error:
         if error.code == 422:
             message = "⚠️ 질문을 확인하세요. 공백뿐인 질문은 보낼 수 없습니다."
@@ -235,22 +236,49 @@ with st.sidebar:
     st.session_state.messages = conversations.load(current_id)["messages"]
     st.divider()
     with st.expander("작업 설정", icon=":material/tune:"):
+        work_mode = st.radio('작업 모드',['discuss','execute'],format_func=lambda v:'대화만 하기' if v=='discuss' else 'OpenCode 실행 (변경 전 승인)',key='work_mode_'+current_id,disabled=busy)
+        def project_api(path, body=None):
+            req = Request(API_BASE_URL+path,data=json.dumps(body).encode() if body is not None else None,headers={'Content-Type':'application/json'})
+            with urlopen(req,timeout=30) as response:
+                return json.load(response)
+        try:
+            projects = project_api('/projects')
+            binding = project_api('/conversation-project/'+current_id)
+            names = [None]+[p['name'] for p in projects]
+            if st.session_state.pop('refresh_binding_'+current_id,False):
+                st.session_state.pop('bound_'+current_id,None)
+            selected = st.selectbox('이 대화의 프로젝트',names,index=names.index(binding['project']) if binding['project'] in names else 0,format_func=lambda v:v or '선택 안 함',key='bound_'+current_id,disabled=busy)
+            if selected != binding['project']:
+                project_api('/conversation-project/'+current_id,{'project':selected})
+        except (OSError,ValueError):
+            st.warning('프로젝트 연결 상태를 불러오지 못했습니다.')
         st.caption("제작·수정 요청은 자동으로 OpenCode에 전달합니다. 평소 대화창에서 요청하세요.")
         with st.form('project_folder'):
-            project_name = st.text_input('프로젝트 이름',placeholder='blog-automation')
-            project_path = st.text_input('서버의 프로젝트 폴더 경로',placeholder='/Users/yourname/projects/blog')
-            register = st.form_submit_button('폴더 등록 · 파일 분석',disabled=busy)
+            st.caption('버튼을 누르면 Finder 창이 열립니다. 작업할 폴더를 선택하면 파일 분석을 시작합니다.')
+            register = st.form_submit_button('Finder에서 폴더 선택 · 파일 분석',disabled=busy)
         if register:
             try:
-                req = Request(f'{API_BASE_URL}/projects/register',data=json.dumps(
-                    {'project_name':project_name,'path':project_path}).encode(),headers={'Content-Type':'application/json'})
-                with st.spinner('프로젝트 파일을 분석하고 있습니다.'), urlopen(req,timeout=3600) as response:
+                req = Request(f'{API_BASE_URL}/projects/select-folder',data=json.dumps(
+                    {}).encode(),headers={'Content-Type':'application/json'})
+                with st.spinner('Finder에서 폴더를 선택한 뒤 파일을 분석하고 있습니다.'), urlopen(req,timeout=3600) as response:
                     result = json.load(response)
-                st.success(f"등록 완료 · {result['analyzed']}개 파일 분석")
+                st.success(f"폴더 연결 완료 · {result['analyzed']}개 파일 분석")
+                project_api('/conversation-project/'+current_id,{'project':result['project_name']})
+                st.session_state['refresh_binding_'+current_id] = True
+                load_graph.clear()
+                st.caption(result.get('path',''))
                 with st.expander('파일별 분석 결과'):
                     for item in result['files']:
                         st.write(item['path'])
                         st.caption(item['summary'])
+            except HTTPError as error:
+                try:
+                    detail = json.load(error).get('detail')
+                    st.error(detail if isinstance(detail,str) else '프로젝트 이름은 영문 소문자·숫자·하이픈·밑줄로 1~64자 입력해주세요.')
+                except (OSError,ValueError):
+                    st.error(f'폴더 등록 서버 오류 (HTTP {error.code})')
+                finally:
+                    error.close()
             except (OSError,ValueError):
                 st.error('폴더 등록에 실패했습니다. 경로와 개발 백엔드 상태를 확인해주세요.')
     st.caption("● API 연결됨" if st.session_state.api_connected else "○ API 연결 안됨")
@@ -259,12 +287,14 @@ with st.sidebar:
 graph_data = {"nodes": [], "edges": []}
 graph_slot = None
 if show_graph and not busy:
+    graph_mode = st.radio('그래프 자료', [mode,'projects'], horizontal=True,
+                          format_func=lambda value:'프로젝트 · 파일 · 키워드' if value=='projects' else '내 기록')
     with st.container(key="memory_panel"):
         st.caption("MEMORY MAP · 내 자료의 연결")
         graph_slot = st.empty()
     try:
         with st.spinner("기억의 연결을 불러오는 중..."):
-            graph_data = load_graph(mode)
+            graph_data = load_graph(graph_mode)
     except (OSError, ValueError):
         graph_data = {"nodes": [], "edges": []}
         st.warning("기억 지도를 불러오지 못했습니다. API 연결을 확인하고 새로고침해 주세요.")
@@ -318,8 +348,16 @@ with chat_scroll:
     for message in st.session_state.messages:
         render_message(message)
 
+approval_id = None
+approved_question = None
+if st.session_state.messages and st.session_state.messages[-1].get('approval_id'):
+    last = st.session_state.messages[-1]
+    st.caption('표시된 작업 계획과 같은 범위의 자동 보완 1회까지 실행합니다.')
+    if st.button('작업 승인 · OpenCode 실행',disabled=busy or work_mode!='execute'):
+        approval_id = last['approval_id']
+        approved_question = '표시된 작업 계획을 승인합니다.'
 question = st.chat_input("내 자료에 물어보거나, 프로젝트 수정을 요청하세요…",
-                         disabled=busy or not valid_model) or suggestion
+                         disabled=busy or not valid_model) or suggestion or approved_question
 if question:
     if show_graph:
         try:
@@ -333,7 +371,7 @@ if question:
     conversations.save(current_id, st.session_state.messages)
     from functools import partial
     request = partial(ask_api, question.strip(), mode, history=history,
-                      conversation_id=current_id, model=selected_model)
+                      conversation_id=current_id, model=selected_model,work_mode=work_mode,approval_id=approval_id)
     st.session_state.pending_request = st.session_state.request_queue.submit(
         conversations, current_id, list(st.session_state.messages), request)
     st.rerun()
