@@ -7,6 +7,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 from llm.file_tools import FileWorkspace, TOOLS
+from llm.usage import record
 
 
 def analyze_json(system: str, text: str, model: str | None = None) -> dict:
@@ -23,7 +24,9 @@ def analyze_json(system: str, text: str, model: str | None = None) -> dict:
                           headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}",
                                    "User-Agent": "second-brain-rag/1.0", "Accept": "application/json"})
         with urlopen(request, timeout=300) as response:
-            content = json.load(response)["choices"][0]["message"]["content"].strip()
+            response_data = json.load(response)
+            record(response_data.get('usage'))
+            content = response_data["choices"][0]["message"]["content"].strip()
         if content.startswith("```") and content.endswith("```"):
             content = content.split("\n", 1)[1].rsplit("```", 1)[0].strip()
         result = json.loads(content)
@@ -102,6 +105,7 @@ def ask(question: str, chunks: list[dict], *, mode: str = "study", workspace_id:
                                        "User-Agent": "second-brain-rag/1.0", "Accept": "application/json"})
             with urlopen(request, timeout=300) as response:
                 result = json.load(response)
+            record(result.get('usage'))
             message = result["choices"][0]["message"]
             calls = message.get("tool_calls")
             if not calls or not workspace:

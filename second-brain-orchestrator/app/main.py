@@ -22,7 +22,7 @@ class FolderRequest(BaseModel):
 
 
 class DispatchRequest(BaseModel):
-    work_mode: Literal['discuss','execute'] = 'discuss'
+    work_mode: Literal['plan','build'] = 'plan'
     approval_id: str | None = None
     conversation_id: str = Field(pattern=r'^[a-f0-9]{32}$')
     message: str = Field(min_length=1,max_length=20000)
@@ -115,6 +115,42 @@ def create_app(settings=None, client=None, folder_picker=None):
         except (OpenAIError,ValueError,OSError):
             raise HTTPException(502,'프로젝트 분석 또는 검토에 실패했습니다. 실행 결과는 작업 기록에서 확인해주세요.') from None
 
+    @app.post('/dispatch/stream')
+    async def dispatch_stream(body: DispatchRequest):
+        import json
+        from fastapi.responses import StreamingResponse
+        from .progress import listener
+        queue = asyncio.Queue()
+        async def run():
+            from .usage import current
+            usages = []
+            usage_token = current.set(usages)
+            token = listener.set(queue.put_nowait)
+            try:
+                result = await dispatch(body)
+                await queue.put({'type':'result','result':result,'usage':usages})
+            except HTTPException as exc:
+                await queue.put({'type':'error','detail':exc.detail,'usage':usages})
+            except Exception:
+                await queue.put({'type':'error','detail':'프로젝트 작업 중 오류가 발생했습니다.'})
+            finally:
+                listener.reset(token)
+                current.reset(usage_token)
+                await queue.put(None)
+        async def stream():
+            task = asyncio.create_task(run())
+            try:
+                while True:
+                    item = await queue.get()
+                    if item is None:
+                        break
+                    yield json.dumps(item,ensure_ascii=False)+'\n'
+            finally:
+                if not task.done():
+                    task.cancel()
+                await asyncio.gather(task,return_exceptions=True)
+        return StreamingResponse(stream(),media_type='application/x-ndjson')
+
     @app.get('/conversation-project/{identifier}')
     def bound_project(identifier: str):
         return app.state.workflow.state(identifier)
@@ -123,7 +159,10 @@ def create_app(settings=None, client=None, folder_picker=None):
     async def bind_project(identifier: str, body: dict):
         async with app.state.workflow.locks.setdefault(identifier, asyncio.Lock()):
             try:
-                app.state.workflow.bind(identifier, body.get('project'))
+                if 'projects' in body:
+                    app.state.workflow.bind_projects(identifier, body['projects'])
+                else:
+                    app.state.workflow.bind(identifier, body.get('project'))
                 return app.state.workflow.state(identifier)
             except ValueError as exc:
                 raise HTTPException(400,str(exc)) from None

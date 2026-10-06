@@ -1,6 +1,7 @@
 """Render stored analyses without calling the LLM or rereading source files."""
 import hashlib
 import math
+from pathlib import Path
 
 
 def identifier(*parts):
@@ -12,14 +13,14 @@ def build(database):
     for project in database.projects():
         name = project['name']
         root = identifier(name)
-        nodes.append({'id':root,'kind':'project','label':name,'chunks':1,
+        nodes.append({'id':root,'kind':'project','label':Path(project['path']).name,'project':name,'path':project['path'],'chunks':1,
                       'evidence':project['description'],'x':0,'y':0})
         files = database.files(name)
         ids = {f['path']:identifier(name,f['path']) for f in files}
         for file in files:
             key = ids[file['path']]
             analysis = file['analysis']
-            nodes.append({'id':key,'kind':'file','label':name+'/'+file['path'],'chunks':1,
+            nodes.append({'id':key,'kind':'file','label':name+'/'+file['path'],'project':name,'chunks':1,
                           'important':analysis.get('important',False),'evidence':file['summary'],'x':0,'y':0})
             edges.append({'source':root,'target':key,'kind':'contains','score':1 if analysis.get('important') else .6})
             for word in analysis.get('keywords',[]):

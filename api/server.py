@@ -106,7 +106,7 @@ class HistoryMessage(BaseModel):
 
 
 class AskRequest(BaseModel):
-    work_mode: Literal['discuss','execute'] = 'discuss'
+    work_mode: Literal['plan','build'] = 'plan'
     approval_id: str | None = None
     conversation_id: str | None = Field(default=None, pattern=r'^[a-f0-9]{32}$')
     model_config = ConfigDict(extra="forbid")
@@ -127,6 +127,8 @@ class AskRequest(BaseModel):
 
 
 class AskResponse(BaseModel):
+    plan: str | None = None
+    runs: list[dict] = Field(default_factory=list)
     approval_id: str | None = None
     answer: str
     sources: list[dict]
@@ -202,20 +204,26 @@ def ask_stream(body: AskRequest, request: Request):
     events = Queue()
 
     def run():
+        from llm.usage import current, totals
+        usage_entries = []
+        usage_token = current.set(usage_entries)
         acquired = False
         try:
+            events.put({'type':'status','message':'요청 접수 · 앞선 작업 종료 대기 중'})
             acquired = _request_lock.acquire(timeout=300)
             if not acquired:
                 raise HTTPException(status_code=503, detail="앞선 요청을 처리 중입니다.")
             result = _ask_serial(body, request, lambda sources: events.put(
-                {"type": "retrieved", "sources": sources}))
-            events.put({"type": "answer", **result.model_dump()})
+                {"type": "retrieved", "sources": sources}),
+                lambda message: events.put({'type':'status','message':message}))
+            events.put({"type": "answer", **result.model_dump(), 'usage':totals(usage_entries)})
         except HTTPException as exc:
-            events.put({"type": "error", "detail": exc.detail})
+            events.put({"type": "error", "detail": exc.detail, 'usage':totals(usage_entries)})
         except Exception:
             logger.exception("스트리밍 답변 실패")
             events.put({"type": "error", "detail": "답변 생성 중 오류가 발생했습니다."})
         finally:
+            current.reset(usage_token)
             if acquired:
                 _request_lock.release()
             events.put(None)
@@ -248,17 +256,20 @@ def ask(body: AskRequest, request: Request) -> AskResponse:
         _request_lock.release()
 
 
-def _ask_serial(body: AskRequest, request: Request, on_retrieved=None) -> AskResponse:
+def _ask_serial(body: AskRequest, request: Request, on_retrieved=None, on_status=None) -> AskResponse:
+    report = on_status or (lambda message: None)
+    report('요청 처리 시작')
     if body.conversation_id:
-        from llm.orchestrator_bridge import call
+        from llm.orchestrator_bridge import dispatch
         try:
-            routed = call('/dispatch', {'conversation_id':body.conversation_id,'message':body.question,
+            routed = dispatch({'conversation_id':body.conversation_id,'message':body.question,
                                         'work_mode':body.work_mode,'approval_id':body.approval_id,
-                                        'history':[m.model_dump() for m in body.history]})
+                                        'history':[m.model_dump() for m in body.history]}, report)
         except RuntimeError as exc:
             raise HTTPException(502,str(exc)) from exc
         if routed.get('handled'):
-            return AskResponse(answer=routed['reply'],sources=[],approval_id=routed.get('approval_id'))
+            return AskResponse(answer=routed['reply'],sources=routed.get('sources',[]),approval_id=routed.get('approval_id'),
+                               plan=routed.get('plan'),runs=routed.get('runs',[]))
     now = local_now()
     clock_question = re.sub(r"\s+", "", body.question)
     if (re.search(r"몇시|몇월|며칠|몇일|무슨요일|무슨날|몇년도|몇년|날짜|현재시간|지금시간|현재시각", clock_question)
@@ -280,6 +291,7 @@ def _ask_serial(body: AskRequest, request: Request, on_retrieved=None) -> AskRes
                     "사실 근거는 새로 검색된 자료를 우선하세요. 현재 질문에 답하세요.\n"
                     f"<conversation>\n{history}\n</conversation>\n현재 질문: {body.question}")
     if body.mode == "study":
+        report('관련 학습 자료 검색 중')
         try:
             chunks = ([] if body.workspace_id and not os.getenv("STUDY_PATH", "").strip()
                       else get_store(request, "study").search(question, body.top_k))
@@ -287,6 +299,7 @@ def _ask_serial(body: AskRequest, request: Request, on_retrieved=None) -> AskRes
                 on_retrieved(sources_for(chunks))
             if not chunks and not body.workspace_id:
                 return AskResponse(answer="질문과 관련된 학습 자료를 찾지 못했습니다.", sources=[])
+            report(f'학습 자료 {len(chunks)}개를 참고해 답변 생성 중')
             answer = mathbong_client.ask(f"현재 시각: {now:%Y-%m-%d %H:%M:%S %Z %z}\n{question}", chunks,
                                         workspace_id=body.workspace_id, model=body.model)
         except (ValueError, RuntimeError) as exc:
@@ -298,6 +311,7 @@ def _ask_serial(body: AskRequest, request: Request, on_retrieved=None) -> AskRes
         date_question = body.question if re.search(
             r"오늘|어제|그저께|내일|모레|이번|지난|다음|\d.*(?:년|월|일)|\d{4}-\d{2}-\d{2}",
             body.question) else question
+        report('질문과 검색 날짜 범위 분석 중')
         intent = analyze(date_question, now, [c["date"] for c in store.chunks if c.get("date")], model=body.model)
     except RuntimeError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
@@ -308,6 +322,7 @@ def _ask_serial(body: AskRequest, request: Request, on_retrieved=None) -> AskRes
     date_range = f"{start} ~ {end}" if start else ""
     logger.info("날짜 검색 범위: %s", date_range or "전체")
     try:
+        report('관련 일기와 키워드 검색 중')
         chunks = store.search(intent.query.strip() or body.question, body.top_k, start, end)
     except Exception as exc:
         logger.exception("벡터 검색 실패")
@@ -317,6 +332,7 @@ def _ask_serial(body: AskRequest, request: Request, on_retrieved=None) -> AskRes
     if not chunks and not body.workspace_id:
         return AskResponse(answer=f"{date_range or '검색 조건'}에 해당하는 일기 기록이 없습니다.", sources=[])
     try:
+        report(f'일기 자료 {len(chunks)}개를 참고해 답변 생성 중')
         answer = mathbong_client.ask(
             f"현재 시각: {now:%Y-%m-%d %H:%M:%S %Z %z}\n검색 날짜 범위: {date_range or '전체'}\n{question}",
             chunks, mode="diary", workspace_id=body.workspace_id, model=body.model)

@@ -6,6 +6,7 @@ import hashlib
 from pathlib import Path
 from uuid import uuid4
 from .redaction import redact, write_redacted
+from .progress import report
 
 
 class Runner:
@@ -65,7 +66,7 @@ class Runner:
             self.database.start(run_id, conversation, name, path, spec_path)
             started = True
             result.update(project_path=str(path), spec_path=str(spec_path))
-            args = [settings.binary, "run", "첨부한 승인된 작업지시서와 사용자 원래 요청을 수행하세요. 현재 작업 폴더에서 탐색/실행/테스트/디버깅/수정 등 승인된 작업만 하세요. 실행만 요청받았다면 임의로 코드를 수정하지 마세요. 최종 보고에 실행한 명령과 종료코드, stdout/stderr, 생성/변경 파일, 프로세스 PID/포트/종료 여부를 포함하세요. 서버 검증은 별도 지시가 없으면 자신이 시작한 서버만 확인 후 종료하세요.", "--dir", str(path)]
+            args = [settings.binary, "run", "첨부한 사용자 작업 지시를 수행하세요. 폴더 구조와 코드를 직접 살펴 원인과 해결 방법을 판단하세요. 코드 읽기·쓰기와 터미널 명령을 사용하고 브라우저나 GUI 조작을 전제로 삼지 마세요. 완료한 결과 또는 막힌 이유를 보고하세요.", "--dir", str(path)]
             if settings.code_model:
                 args += ["--model", settings.code_model]
             args += ["--file", str(spec_path)]
@@ -75,6 +76,7 @@ class Runner:
                     *args, cwd=path, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
                     stdin=asyncio.subprocess.DEVNULL, start_new_session=(os.name != "nt"))
                 reader = asyncio.create_task(write_redacted(process.stdout, log))
+                report(f'OpenCode 프로세스 실행됨 · PID {process.pid} · 결과 대기 중')
                 try:
                     await asyncio.wait_for(process.wait(), timeout=settings.code_timeout)
                     result.update(status="success" if process.returncode == 0 else "error",
@@ -97,10 +99,21 @@ class Runner:
                 result.update(output=output,
                               output_truncated=length > 16000, log_path=str(log_path))
             after = await asyncio.to_thread(self.snapshot, path)
+            report('OpenCode 종료 · 실행 전후 파일 변경 비교 중')
             result['files'] = {'created':sorted(after.keys()-before.keys()),
                                'deleted':sorted(before.keys()-after.keys()),
                                'modified':sorted(k for k in before.keys() & after.keys() if before[k]!=after[k])}
             result['cli_process'] = {'pid':process.pid,'returncode':process.returncode,'running':process.returncode is None}
+            full_output = redact(log_path.read_text(encoding='utf-8', errors='replace'))
+            plain_output = re.sub(r'\x1b\[[0-9;]*m', '', full_output)
+            tool_error = bool(re.search(
+                r'SchemaError\(Missing key|permission requested: doom_loop|'
+                r'The \w+ tool was called with invalid arguments', plain_output))
+            result['tool_error_detected'] = tool_error
+            if result['status'] == 'success' and tool_error and not any(result['files'].values()):
+                result.update(status='error', message='파일 변경 없이 도구 호출 오류가 기록되었습니다.')
+            if result['status'] != 'success':
+                result.update(output=full_output, output_truncated=False)
         except FileNotFoundError:
             result.update(status="not_installed", message="OpenCode를 찾지 못했습니다. 설치 및 OPENCODE_BIN 설정을 확인해주세요.")
         except asyncio.CancelledError:

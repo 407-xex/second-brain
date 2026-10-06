@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 
 from .redaction import redact
+from .usage import record
 
 
 class ProjectSelection:
@@ -14,6 +15,7 @@ class ProjectSelection:
             model=self.settings.model, messages=[
                 {'role': 'system', 'content': system + ' JSON 객체만 반환하세요.'},
                 {'role': 'user', 'content': json.dumps(redact(payload), ensure_ascii=False)}])
+        record(response)
         text = response.choices[0].message.content or '{}'
         if text.strip().startswith('```'):
             text = text.strip().split('\n', 1)[1].rsplit('```', 1)[0]

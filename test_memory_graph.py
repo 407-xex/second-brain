@@ -31,6 +31,9 @@ class MemoryGraphTests(unittest.TestCase):
             response = TestClient(server.app).post("/ask/stream", json={"question": "test"})
         import json
         events = [json.loads(line) for line in response.text.splitlines()]
+        self.assertEqual(events[0]['type'], 'status')
+        self.assertTrue(any(e.get('message','').endswith('답변 생성 중') for e in events))
+        events = [e for e in events if e['type'] != 'status']
         self.assertEqual([e["type"] for e in events], ["retrieved", "answer"])
         self.assertEqual(events[0]["sources"], events[1]["sources"])
         self.assertEqual(events[0]["sources"][0]["node_id"], node_id(chunk["metadata"]))
