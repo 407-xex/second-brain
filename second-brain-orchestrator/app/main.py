@@ -22,8 +22,9 @@ class FolderRequest(BaseModel):
 
 
 class DispatchRequest(BaseModel):
-    work_mode: Literal['plan','build'] = 'plan'
-    approval_id: str | None = None
+    work_mode: Literal['plan','build','staged_build'] = 'plan'
+    staged_action: Literal['continue'] | None = None
+    approval_id: str | None = Field(default=None, pattern=r'^[a-f0-9]{32}$')
     conversation_id: str = Field(pattern=r'^[a-f0-9]{32}$')
     message: str = Field(min_length=1,max_length=20000)
     history: list[dict] = Field(default_factory=list,max_length=12)
@@ -57,7 +58,7 @@ def create_app(settings=None, client=None, folder_picker=None):
         app.state.workflow = Workflow(app.state.service, app.state.catalog)
         app.state.folder_picker = folder_picker or FolderPicker()
         yield
-        tasks = list(app.state.service.tasks)
+        tasks = list(app.state.service.tasks) + list(app.state.workflow.refresh_tasks)
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
@@ -178,7 +179,7 @@ def create_app(settings=None, client=None, folder_picker=None):
                 if not state.get('pending'):
                     decision = await service.selection.json(
                         '사용자가 실제 코드/프로그램/자동화 도구를 생성하거나 수정/실행해 달라는 요청이면 {"development":true}, '
-                        '일반 대화, 일기 검색, 단순 설명/질문이면 {"development":false}. 이전 대화는 지시 대상을 해석할 때만 사용하세요.',
+                        '일반 대화, 학습 자료 검색, 단순 설명/질문이면 {"development":false}. 이전 대화는 지시 대상을 해석할 때만 사용하세요.',
                         {'message':body.message,'history':body.history,'selected_project':state.get('selected')})
                     if decision.get('development') is not True:
                         return {'handled':False}

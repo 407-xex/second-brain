@@ -1,0 +1,213 @@
+[
+  {
+    "feature": "root",
+    "files": [
+      "main.py"
+    ],
+    "tests": [
+      "test_conversation_titles.py",
+      "test_conversations.py",
+      "test_file_tools.py",
+      "test_keywords.py",
+      "test_memory_graph.py",
+      "test_model_selection.py",
+      "test_progress.py",
+      "test_request_queue.py",
+      "test_retrieval.py",
+      "test_study_api.py"
+    ],
+    "url": null,
+    "selectors": [],
+    "rules": []
+  },
+  {
+    "feature": "api",
+    "files": [
+      "api/__init__.py",
+      "api/server.py"
+    ],
+    "tests": [],
+    "url": null,
+    "selectors": [],
+    "rules": []
+  },
+  {
+    "feature": "dashboard",
+    "files": [
+      "dashboard/app.py",
+      "dashboard/conversations.py",
+      "dashboard/folder_network.py",
+      "dashboard/graph_view.py",
+      "dashboard/graph_window.py",
+      "dashboard/log_copy.py",
+      "dashboard/memory_graph.html",
+      "dashboard/progress.py",
+      "dashboard/project_graph_filter.py",
+      "dashboard/request_queue.py"
+    ],
+    "tests": [],
+    "url": null,
+    "selectors": [],
+    "rules": []
+  },
+  {
+    "feature": "dashboard/folder_network",
+    "files": [
+      "dashboard/folder_network/index.html"
+    ],
+    "tests": [],
+    "url": null,
+    "selectors": [],
+    "rules": []
+  },
+  {
+    "feature": "llm",
+    "files": [
+      "llm/__init__.py",
+      "llm/current_time.py",
+      "llm/file_tools.py",
+      "llm/mathbong_client.py",
+      "llm/orchestrator_bridge.py",
+      "llm/usage.py"
+    ],
+    "tests": [],
+    "url": null,
+    "selectors": [],
+    "rules": []
+  },
+  {
+    "feature": "processor",
+    "files": [
+      "processor/__init__.py",
+      "processor/embedder.py",
+      "processor/enrichment.py",
+      "processor/parser.py"
+    ],
+    "tests": [],
+    "url": null,
+    "selectors": [],
+    "rules": []
+  },
+  {
+    "feature": "second-brain-orchestrator",
+    "files": [
+      "second-brain-orchestrator/audit_secrets.py",
+      "second-brain-orchestrator/bootstrap_project.py",
+      "second-brain-orchestrator/verify_retry_live.py"
+    ],
+    "tests": [],
+    "url": null,
+    "selectors": [],
+    "rules": []
+  },
+  {
+    "feature": "second-brain-orchestrator/app",
+    "files": [
+      "second-brain-orchestrator/app/__init__.py",
+      "second-brain-orchestrator/app/catalog.py",
+      "second-brain-orchestrator/app/circuit_breaker.py",
+      "second-brain-orchestrator/app/config.py",
+      "second-brain-orchestrator/app/database.py",
+      "second-brain-orchestrator/app/execution_gate.py",
+      "second-brain-orchestrator/app/finder.py",
+      "second-brain-orchestrator/app/main.py",
+      "second-brain-orchestrator/app/progress.py",
+      "second-brain-orchestrator/app/project_graph.py",
+      "second-brain-orchestrator/app/project_selection.py",
+      "second-brain-orchestrator/app/redaction.py",
+      "second-brain-orchestrator/app/runner.py",
+      "second-brain-orchestrator/app/service.py",
+      "second-brain-orchestrator/app/usage.py",
+      "second-brain-orchestrator/app/workflow.py"
+    ],
+    "tests": [],
+    "url": null,
+    "selectors": [],
+    "rules": []
+  },
+  {
+    "feature": "second-brain-orchestrator/data",
+    "files": [
+      "second-brain-orchestrator/data/gates/5a2d5168f7694e1cbfc64b3427cbbc55/worktree/ai_engine.py",
+      "second-brain-orchestrator/data/gates/5a2d5168f7694e1cbfc64b3427cbbc55/worktree/auto_poster.py",
+      "second-brain-orchestrator/data/gates/5a2d5168f7694e1cbfc64b3427cbbc55/worktree/credential_store.py",
+      "second-brain-orchestrator/data/gates/5a2d5168f7694e1cbfc64b3427cbbc55/worktree/main.py",
+      "second-brain-orchestrator/data/gates/5a2d5168f7694e1cbfc64b3427cbbc55/worktree/materials.py",
+      "second-brain-orchestrator/data/gates/5a2d5168f7694e1cbfc64b3427cbbc55/worktree/web_app.py",
+      "second-brain-orchestrator/data/gates/5a2d5168f7694e1cbfc64b3427cbbc55/worktree/llm/__init__.py",
+      "second-brain-orchestrator/data/gates/5a2d5168f7694e1cbfc64b3427cbbc55/worktree/llm/mathbong_client.py",
+      "second-brain-orchestrator/data/gates/5a2d5168f7694e1cbfc64b3427cbbc55/worktree/static/app.js",
+      "second-brain-orchestrator/data/gates/5a2d5168f7694e1cbfc64b3427cbbc55/worktree/templates/index.html",
+      "second-brain-orchestrator/data/gates/a412d2748a9a44a39fc58e874a8e0690/worktree/ai_engine.py",
+      "second-brain-orchestrator/data/gates/a412d2748a9a44a39fc58e874a8e0690/worktree/auto_poster.py",
+      "second-brain-orchestrator/data/gates/a412d2748a9a44a39fc58e874a8e0690/worktree/credential_store.py",
+      "second-brain-orchestrator/data/gates/a412d2748a9a44a39fc58e874a8e0690/worktree/main.py",
+      "second-brain-orchestrator/data/gates/a412d2748a9a44a39fc58e874a8e0690/worktree/materials.py",
+      "second-brain-orchestrator/data/gates/a412d2748a9a44a39fc58e874a8e0690/worktree/web_app.py",
+      "second-brain-orchestrator/data/gates/a412d2748a9a44a39fc58e874a8e0690/worktree/llm/__init__.py",
+      "second-brain-orchestrator/data/gates/a412d2748a9a44a39fc58e874a8e0690/worktree/llm/mathbong_client.py",
+      "second-brain-orchestrator/data/gates/a412d2748a9a44a39fc58e874a8e0690/worktree/static/app.js",
+      "second-brain-orchestrator/data/gates/a412d2748a9a44a39fc58e874a8e0690/worktree/templates/index.html"
+    ],
+    "tests": [
+      "second-brain-orchestrator/data/gates/5a2d5168f7694e1cbfc64b3427cbbc55/worktree/test_ai_generation.py",
+      "second-brain-orchestrator/data/gates/5a2d5168f7694e1cbfc64b3427cbbc55/worktree/test_image_size_gate.py",
+      "second-brain-orchestrator/data/gates/5a2d5168f7694e1cbfc64b3427cbbc55/worktree/test_mathbong.py",
+      "second-brain-orchestrator/data/gates/5a2d5168f7694e1cbfc64b3427cbbc55/worktree/test_web_app.py",
+      "second-brain-orchestrator/data/gates/a412d2748a9a44a39fc58e874a8e0690/worktree/test_ai_generation.py",
+      "second-brain-orchestrator/data/gates/a412d2748a9a44a39fc58e874a8e0690/worktree/test_image_size_gate.py",
+      "second-brain-orchestrator/data/gates/a412d2748a9a44a39fc58e874a8e0690/worktree/test_mathbong.py",
+      "second-brain-orchestrator/data/gates/a412d2748a9a44a39fc58e874a8e0690/worktree/test_web_app.py"
+    ],
+    "url": null,
+    "selectors": [],
+    "rules": []
+  },
+  {
+    "feature": "second-brain-orchestrator/projects",
+    "files": [
+      "second-brain-orchestrator/projects/number-guess/game.py",
+      "second-brain-orchestrator/projects/number-guess/main.py"
+    ],
+    "tests": [
+      "second-brain-orchestrator/projects/number-guess/test_game.py"
+    ],
+    "url": null,
+    "selectors": [],
+    "rules": []
+  },
+  {
+    "feature": "second-brain-orchestrator/tests",
+    "files": [],
+    "tests": [
+      "second-brain-orchestrator/tests/test_app.py",
+      "second-brain-orchestrator/tests/test_execution_gate.py",
+      "second-brain-orchestrator/tests/test_failure_output.py",
+      "second-brain-orchestrator/tests/test_multi_projects.py",
+      "second-brain-orchestrator/tests/test_operations.py",
+      "second-brain-orchestrator/tests/test_redaction.py",
+      "second-brain-orchestrator/tests/test_runner_output.py",
+      "second-brain-orchestrator/tests/test_selection.py",
+      "second-brain-orchestrator/tests/test_workflow.py"
+    ],
+    "url": null,
+    "selectors": [],
+    "rules": []
+  },
+  {
+    "feature": "storage",
+    "files": [
+      "storage/__init__.py",
+      "storage/embeddings.py",
+      "storage/key_concepts.py",
+      "storage/keywords.py",
+      "storage/memory_graph.py",
+      "storage/retrieval.py",
+      "storage/study_store.py"
+    ],
+    "tests": [],
+    "url": null,
+    "selectors": [],
+    "rules": []
+  }
+]

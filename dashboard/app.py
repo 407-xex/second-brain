@@ -1,4 +1,4 @@
-"""Streamlit chat interface for the diary API."""
+"""Streamlit chat interface for the knowledge API."""
 
 import json
 import os
@@ -67,12 +67,12 @@ def load_models(refresh: bool = False) -> dict:
                 "warning": "모델 목록에 연결할 수 없습니다. 목록을 새로고침해 주세요."}
 
 
-def ask_api(question: str, mode: str = "diary", on_retrieved=None, history=(), workspace_id=None, model=None, conversation_id=None, work_mode='plan', approval_id=None, progress=None) -> dict:
+def ask_api(question: str, mode: str = "study", on_retrieved=None, history=(), workspace_id=None, model=None, conversation_id=None, work_mode='plan', approval_id=None, progress=None) -> dict:
     """Return an assistant message, including recoverable API errors."""
     request = Request(
         f"{API_BASE_URL}/ask/stream",
         data=json.dumps({"question": question, "mode": mode, "workspace_id": workspace_id, "model": model, "conversation_id":conversation_id,
-                         "work_mode":work_mode,"approval_id":approval_id,
+                          "work_mode":work_mode,"approval_id":approval_id,
                          "history": [{"role": m["role"], "content": m["content"][:4000]}
                                      for m in history if not m.get("error")][-12:]}).encode("utf-8"),
         headers={"Content-Type": "application/json"},
@@ -98,10 +98,22 @@ def ask_api(question: str, mode: str = "diary", on_retrieved=None, history=(), w
         if not isinstance(sources, list) or not all(isinstance(item, dict) for item in sources):
             raise ValueError("Invalid sources")
         return {"role": "assistant", "content": payload["answer"], "sources": sources, "approval_id":payload.get('approval_id'),
-                'plan':payload.get('plan'),'runs':payload.get('runs',[]),'usage':payload.get('usage')}
+                'approval':payload.get('approval'),'plan':payload.get('plan'),'runs':payload.get('runs',[]),'usage':payload.get('usage')}
     except HTTPError as error:
         if error.code == 422:
-            message = "⚠️ 질문을 확인하세요. 공백뿐인 질문은 보낼 수 없습니다."
+            message = "⚠️ 요청 형식이 서버와 맞지 않습니다. 서버를 최신 코드로 재시작해주세요."
+            try:
+                detail = json.load(error).get('detail')
+                if isinstance(detail, list):
+                    issues = ['.'.join(str(part) for part in item.get('loc', [])[1:])+': '+
+                              str(item.get('msg', '유효하지 않은 값'))
+                              for item in detail if isinstance(item, dict)]
+                    if issues:
+                        message += '\n\n'+'\n'.join(issues)
+                elif isinstance(detail, str):
+                    message = '⚠️ '+detail
+            except (ValueError, OSError):
+                pass
         elif error.code in (408, 504):
             message = "⚠️ 응답 시간이 초과됐습니다. 잠시 후 다시 시도하세요."
         else:
@@ -125,17 +137,27 @@ def ask_api(question: str, mode: str = "diary", on_retrieved=None, history=(), w
     return {"role": "assistant", "content": message, "sources": [], "error": True}
 
 
-def render_message(message: dict) -> None:
+def render_message(message: dict, conversation_id: str | None = None) -> None:
     """Render an answer and its optional source previews."""
     with st.chat_message(message["role"], avatar=":material/person:" if message["role"] == "user" else ":material/auto_awesome:"):
         st.markdown(message["content"])
         usage = message.get('usage')
-        if usage is not None:
+        if usage is not None and usage.get('total_tokens', 0) > 0:
             st.caption(f"이 요청 · 입력 {usage['prompt_tokens']:,} + 출력 {usage['completion_tokens']:,} = {usage['total_tokens']:,} 토큰"
                        + (f" · 사용량 미제공 {usage['missing_calls']}회" if usage.get('missing_calls') else ''))
         if message.get('plan'):
             with st.expander('처음 세운 작업 계획'):
                 st.markdown(message['plan'])
+        approval = message.get('approval')
+        if (isinstance(approval, dict) and isinstance(approval.get('id'), str)
+                and approval['id'] not in st.session_state.get('declined_plan_approvals', [])):
+            allow, decline = st.columns(2)
+            if allow.button('허용', key='allow_plan_'+approval['id'], disabled=busy):
+                st.session_state.pending_plan_approval = approval['id']
+                st.rerun()
+            if decline.button('실행하지 않음', key='decline_plan_'+approval['id'], disabled=busy):
+                st.session_state.declined_plan_approvals = [*st.session_state.get('declined_plan_approvals', []), approval['id']]
+                st.rerun()
         if message.get('runs'):
             logs = []
             for index, run in enumerate(message['runs'],1):
@@ -229,12 +251,6 @@ def live_clock():
     st.caption(f"{now:%Y.%m.%d} ({weekday}) · {now:%H:%M:%S} {now:%Z}")
 
 
-if not st.session_state.get("conversations_migrated"):
-    for old_mode, old_messages in st.session_state.get("histories", {"diary": st.session_state.messages}).items():
-        if old_messages:
-            conversations.create(old_mode, old_messages)
-    st.session_state.conversations_migrated = True
-
 with st.sidebar:
     st.markdown('<div class="brand"><span class="brand-mark">s.</span> Second Brain</div>'
                 '<div class="brand-caption">YOUR PERSONAL KNOWLEDGE SPACE</div>', unsafe_allow_html=True)
@@ -255,12 +271,22 @@ if catalog["default"] in model_ids:
     model_ids.insert(0, catalog["default"])
 if st.session_state.get("selected_model") not in model_ids:
     st.session_state["selected_model"] = model_ids[0] if model_ids else None
-toolbar = st.container(key="toolbar")
+selected_model = st.session_state.get("selected_model")
+valid_model = selected_model in model_ids
+
+def delete_conversation(identifier, mode):
+    conversations.delete(identifier)
+    if st.session_state.get(f'conversation_{mode}') == identifier:
+        remaining = conversations.list(mode)
+        st.session_state[f'conversation_{mode}'] = remaining[0]['id'] if remaining else None
+        st.session_state.messages = []
+    st.session_state.pop('checked_project_selection', None)
+    for prefix in ('project_notice_', 'project_refresh_error_', 'prompt_mode_'):
+        st.session_state.pop(prefix+identifier, None)
+
 
 with st.sidebar:
-    mode = st.selectbox("검색할 자료", ["diary", "study"],
-                        format_func=lambda value: "일기" if value == "diary" else "학습 자료",
-                        help="자료 종류와 관계없이 상단에서 선택한 모델이 답변합니다.")
+    mode = "study"
     if st.button("새 대화", icon=":material/add:", use_container_width=True, type="primary", disabled=busy):
         st.session_state[f"conversation_{mode}"] = conversations.create(mode)
         st.session_state.open_chat = True
@@ -268,9 +294,13 @@ with st.sidebar:
     saved = conversations.list(mode)
     current_id = st.session_state.get(f"conversation_{mode}")
     if current_id not in [item["id"] for item in saved]:
-        current_id = saved[0]["id"] if saved else conversations.create(mode)
+        current_id = saved[0]["id"] if saved else None
         st.session_state[f"conversation_{mode}"] = current_id
         saved = conversations.list(mode)
+    if current_id:
+        st.link_button('그래프 열기 ↗', f'?view=graph&conversation={current_id}',
+                       icon=':material/account_tree:', use_container_width=True,
+                       help='이 대화와 동기화되는 기억 그래프를 엽니다.')
     st.markdown('<div class="section-label">최근 대화</div>', unsafe_allow_html=True)
     for item in saved:
         select, delete = st.columns([5, 1])
@@ -278,14 +308,13 @@ with st.sidebar:
                          type="primary" if item["id"] == current_id else "secondary",
                          use_container_width=True):
             st.session_state[f"conversation_{mode}"] = item["id"]
+            st.session_state.pop('checked_project_selection', None)
             st.session_state.open_chat = True
             st.rerun()
-        with delete.popover(":material/more_horiz:", help="대화 관리"):
-            st.caption(item["title"])
-            if st.button("대화 삭제", key="delete_" + item["id"], icon=":material/delete:", disabled=busy):
-                conversations.delete(item["id"])
-                st.rerun()
-    st.session_state.messages = conversations.load(current_id)["messages"]
+        delete.button('', key='delete_'+item['id'], icon=':material/delete:', help='대화 삭제',
+                      disabled=busy, on_click=delete_conversation, args=(item['id'], mode))
+    current_conversation = conversations.load(current_id) if current_id else None
+    st.session_state.messages = current_conversation['messages'] if current_conversation else []
     st.divider()
     st.markdown('### 저장된 폴더')
     try:
@@ -307,84 +336,114 @@ with st.sidebar:
     st.caption("● API 연결됨" if st.session_state.api_connected else "○ API 연결 안됨")
     live_clock()
 
-with toolbar:
-    navigation, project_control, selector, tools = st.columns([1, 1.6, 1.5, .22], gap="small", vertical_alignment="center")
-    with navigation:
-        with st.container(key="view_navigation"):
-            st.link_button('그래프 열기 ↗', f'?view=graph&conversation={current_id}',
-                           help='별도 탭에서 이 대화와 동기화되는 기억 그래프를 엽니다.',
-                           use_container_width=True)
-    with project_control:
-        project_menu_slot = st.container(key="project_menu")
-    with selector:
-        selected_model = st.selectbox("답변 모델", model_ids, key="selected_model",
-                                      disabled=not model_ids, placeholder="사용 가능한 모델 없음",
-                                      label_visibility="collapsed")
-        valid_model = selected_model in model_ids
-    with tools:
-        if st.button("", icon=":material/refresh:", help="모델 목록 새로고침",
-                     key="refresh_model_list", use_container_width=True):
-            st.session_state.refresh_models = True
-            st.rerun()
-if catalog.get("warning"):
-    st.caption(catalog["warning"])
+if current_id is None:
+    st.info('대화가 없습니다. 새 대화를 눌러 시작하세요.')
+    st.stop()
 
-with project_menu_slot:
+
+def render_request_settings(conversation_id):
+    """Show the per-request project, model, and execution controls."""
+    global selected_model, valid_model
+    work_mode = st.session_state.get('prompt_mode_'+conversation_id, 'plan')
     try:
         projects = project_api('/projects')
-        binding = project_api('/conversation-project/'+current_id)
+        binding = project_api('/conversation-project/'+conversation_id)
         active_projects = binding.get('projects', [binding['project']] if binding.get('project') else [])
-        project_lookup = {p['name']:p for p in projects}
+        project_lookup = {project['name']: project for project in projects}
+        selection = (conversation_id, tuple(active_projects))
+        if not busy and st.session_state.get('checked_project_selection') != selection:
+            # Refresh a connected project's analysis once when this conversation is opened.
+            st.session_state.checked_project_selection = selection
+            if active_projects:
+                failures = []
+                with st.spinner('연결된 프로젝트의 변경 사항을 확인하고 분석을 갱신하고 있습니다.'):
+                    for name in active_projects:
+                        try:
+                            project = project_lookup[name]
+                            project_api('/projects/register',
+                                        {'project_name': name, 'path': project['path']}, timeout=3600)
+                        except (OSError, ValueError, KeyError):
+                            failures.append(name)
+                load_graph.clear()
+                if failures:
+                    st.session_state['project_refresh_error_'+conversation_id] = (
+                        '분석 갱신에 실패한 프로젝트: '+', '.join(failures)+
+                        '. 대화를 다시 선택하면 재시도합니다.')
+                else:
+                    st.session_state.pop('project_refresh_error_'+conversation_id, None)
+                st.rerun()
+        refresh_error = st.session_state.get('project_refresh_error_'+conversation_id)
+        if refresh_error:
+            st.warning(refresh_error)
         if active_projects:
             first = active_projects[0]
-            label = Path(project_lookup.get(first, {}).get('path', first)).name
+            project_label = Path(project_lookup.get(first, {}).get('path', first)).name
             if len(active_projects) > 1:
-                label += f' 외 {len(active_projects)-1}개'
-            label += ' · ● 연결됨'
+                project_label += f' 외 {len(active_projects)-1}개'
+            project_label += ' · 연결됨'
         else:
-            label = '프로젝트 연결'
-        with st.popover(label, icon=':material/folder:', use_container_width=True):
-            notice = st.session_state.pop('project_notice_'+current_id, None)
-            if notice:
-                st.success(notice)
-            st.markdown('**이 대화에서 참고할 프로젝트**')
-            for name in active_projects:
-                project = project_lookup.get(name, {'name':name,'path':name})
-                info, remove = st.columns([8,1], vertical_alignment='center')
-                info.write(Path(project['path']).name)
-                info.caption(project['path'])
-                if remove.button('', icon=':material/close:', help='이 대화에서 연결 해제',
-                                 key='detach_'+current_id+'_'+name, disabled=busy):
-                    save_projects(current_id, [p for p in active_projects if p != name])
+            project_label = '프로젝트 설정'
+
+        project_control, model_control, mode_control, refresh_control = st.columns(
+            [1.45, 1.35, .9, .18], gap='small', vertical_alignment='center')
+        with project_control:
+            with st.popover(project_label, icon=':material/folder:', use_container_width=True):
+                notice = st.session_state.pop('project_notice_'+conversation_id, None)
+                if notice:
+                    st.success(notice)
+                st.markdown('**이번 요청에서 참고할 프로젝트**')
+                for name in active_projects:
+                    project = project_lookup.get(name, {'name': name, 'path': name})
+                    info, remove = st.columns([8, 1], vertical_alignment='center')
+                    info.write(Path(project['path']).name)
+                    info.caption(project['path'])
+                    if remove.button('', icon=':material/close:', help='이 대화에서 연결 해제',
+                                     key='detach_'+conversation_id+'_'+name, disabled=busy):
+                        save_projects(conversation_id, [item for item in active_projects if item != name])
+                        st.rerun()
+                if not active_projects:
+                    st.caption('연결된 프로젝트가 없습니다. 아래에서 폴더를 선택해주세요.')
+                available = [project['name'] for project in projects if project['name'] not in active_projects]
+                with st.form('add_saved_projects_'+conversation_id):
+                    selected = st.multiselect('저장된 프로젝트', available,
+                        format_func=lambda name: Path(project_lookup[name]['path']).name+' · '+project_lookup[name]['path'],
+                        disabled=busy)
+                    attach = st.form_submit_button('대화에 추가', disabled=busy or not available)
+                if attach and selected:
+                    save_projects(conversation_id, [*active_projects, *selected])
                     st.rerun()
-            if not active_projects:
-                st.caption('연결된 프로젝트가 없습니다. 아래에서 폴더를 선택해주세요.')
-            st.caption('여러 폴더를 추가하면 이 대화에서 함께 참고합니다.')
-            available = [p['name'] for p in projects if p['name'] not in active_projects]
-            with st.form('add_saved_projects_'+current_id):
-                selected = st.multiselect('저장된 프로젝트', available,
-                    format_func=lambda name:Path(project_lookup[name]['path']).name+' · '+project_lookup[name]['path'],
-                    disabled=busy)
-                attach = st.form_submit_button('대화에 추가', disabled=busy or not available)
-            if attach and selected:
-                save_projects(current_id, [*active_projects,*selected])
-                st.rerun()
-            elif attach:
-                st.info('추가할 프로젝트를 먼저 선택해주세요.')
-            st.divider()
-            st.caption('새 폴더는 Finder에서 선택한 뒤 분석하여 추가합니다.')
-            if st.button('Finder에서 폴더 추가', key='attach_folder_'+current_id,
-                         icon=':material/folder_open:', disabled=busy):
-                with st.spinner('Finder에서 폴더를 선택한 뒤 파일을 분석하고 있습니다.'):
-                    result = project_api('/projects/select-folder', {}, timeout=3600)
-                    save_projects(current_id, [*active_projects,result['project_name']])
-                load_graph.clear()
+                elif attach:
+                    st.info('추가할 프로젝트를 먼저 선택해주세요.')
+                st.divider()
+                st.caption('새 폴더는 Finder에서 선택한 뒤 분석하여 추가합니다.')
+                if st.button('Finder에서 폴더 추가', key='attach_folder_'+conversation_id,
+                             icon=':material/folder_open:', disabled=busy):
+                    with st.spinner('Finder에서 폴더를 선택한 뒤 파일을 분석하고 있습니다.'):
+                        result = project_api('/projects/select-folder', {}, timeout=3600)
+                        save_projects(conversation_id, [*active_projects, result['project_name']])
+                    load_graph.clear()
+                    st.rerun()
+        with model_control:
+            selected_model = st.selectbox('이번 요청의 답변 모델', model_ids, key='selected_model',
+                                          disabled=not model_ids, placeholder='사용 가능한 모델 없음',
+                                          label_visibility='collapsed')
+            valid_model = selected_model in model_ids
+        with mode_control:
+            work_mode = st.radio('작업 모드', ['plan', 'build'], horizontal=True,
+                                 format_func=lambda value: 'Plan' if value == 'plan' else 'Build',
+                                 key='prompt_mode_'+conversation_id, disabled=busy,
+                                 label_visibility='collapsed',
+                                 help='Plan: 설명과 계획만 · Build: 즉시 실행')
+        with refresh_control:
+            if st.button('', icon=':material/refresh:', help='모델 목록 새로고침',
+                         key='refresh_model_list', use_container_width=True):
+                st.session_state.refresh_models = True
                 st.rerun()
     except HTTPError as error:
         try:
             detail = json.load(error).get('detail')
-            st.error(detail if isinstance(detail,str) else '프로젝트 연결 요청에 실패했습니다.')
-        except (OSError,ValueError):
+            st.error(detail if isinstance(detail, str) else '프로젝트 연결 요청에 실패했습니다.')
+        except (OSError, ValueError):
             st.error(f'프로젝트 연결 서버 오류 (HTTP {error.code})')
         finally:
             error.close()
@@ -392,24 +451,23 @@ with project_menu_slot:
         st.error(str(error))
     except OSError:
         st.warning('프로젝트 연결 상태를 불러오지 못했습니다. 개발 백엔드 상태를 확인해주세요.')
+    if catalog.get('warning'):
+        st.caption(catalog['warning'])
+    return work_mode
 
 chat_column = st.container(key='conversation_panel')
 
 suggestion = None
 if not st.session_state.messages:
-    label = "일기" if mode == "diary" else "학습 자료"
+    label = "학습 자료"
     chat_column.markdown('<div class="welcome"><div class="welcome-symbol">✳</div>'
                 '<div class="eyebrow">A LITTLE CLARITY, EVERY DAY</div>'
                 '<h1>생각을 꺼내는 공간.</h1>'
                 f'<p>나의 {label}를 바탕으로, 흩어진 생각을 함께 정리해 보세요.</p></div>',
                 unsafe_allow_html=True)
-    prompts = ([('하루 돌아보기', '최근 일기를 요약해줘.'),
-                ('생각 연결하기', '최근 일기에서 반복되는 고민을 찾아줘.'),
-                ('작은 발견', '최근 기록에서 내가 잘한 일을 찾아줘.')]
-               if mode == "diary" else
-               [('핵심 정리', '학습 자료의 핵심 내용을 요약해줘.'),
-                ('쉽게 이해하기', '학습 자료의 주요 개념을 예시와 함께 설명해줘.'),
-                ('스스로 점검', '학습 자료를 바탕으로 복습 질문 5개를 만들어줘.')])
+    prompts = [('핵심 정리', '학습 자료의 핵심 내용을 요약해줘.'),
+               ('쉽게 이해하기', '학습 자료의 주요 개념을 예시와 함께 설명해줘.'),
+               ('스스로 점검', '학습 자료를 바탕으로 복습 질문 5개를 만들어줘.')]
     with chat_column.container(key="suggestions"):
         for column, (title, prompt) in zip(st.columns(3), prompts):
             with column:
@@ -423,26 +481,21 @@ else:
 chat_scroll = chat_column.container(border=False, key="chat_scroll", height=520)
 with chat_scroll:
     for message in st.session_state.messages:
-        render_message(message)
+        render_message(message, current_id)
     if busy:
         request_status(current_id)
 
-approval_id = None
-usages = [m['usage'] for m in st.session_state.messages if m.get('usage') is not None]
-if usages:
-    chat_column.caption(f"대화 누적 · {sum(u['total_tokens'] for u in usages):,} 토큰 "
-               f"(입력 {sum(u['prompt_tokens'] for u in usages):,} / 출력 {sum(u['completion_tokens'] for u in usages):,})")
-chat_column.caption('토큰은 API가 보고한 사용량 합계입니다. 과거 미계측 요청·중지한 요청·OpenCode 내부 사용량은 제외됩니다.')
+approval_id = st.session_state.pop('pending_plan_approval', None)
 with chat_column.container(key='prompt_composer'):
+    work_mode = render_request_settings(current_id)
     question = st.chat_input("내 자료에 물어보거나, 프로젝트 수정을 요청하세요…",
                              disabled=busy or not valid_model) or suggestion
-    work_mode = st.radio('작업 모드',['plan','build'],horizontal=True,
-                        format_func=lambda v:'Plan' if v=='plan' else 'Build',
-                        key='prompt_mode_'+current_id,disabled=busy,label_visibility='collapsed',
-                        help='Plan: 설명과 계획만 · Build: 필요한 경우 OpenCode 즉시 실행')
+if approval_id:
+    question = '계획 실행을 허용합니다.'
+    work_mode = 'build'
 if question:
     history = list(st.session_state.messages)
-    user_message = {"role": "user", "content": question}
+    user_message = {"role": "user", "content": '계획 실행을 허용했습니다.' if approval_id else question}
     st.session_state.messages.append(user_message)
     conversations.save(current_id, st.session_state.messages)
     from functools import partial
@@ -463,7 +516,8 @@ if question:
             conversations.graph_update(conversation_id, request_id, 'error')
             raise
     request = partial(synchronized_request, question.strip(), mode, history=history, request_id=graph_request_id,
-                      conversation_id=current_id, model=selected_model,work_mode=work_mode,approval_id=approval_id,progress=progress)
+                       conversation_id=current_id, model=selected_model,work_mode=work_mode,
+                       approval_id=approval_id,progress=progress)
     st.session_state.pending_request = st.session_state.request_queue.submit(
         conversations, current_id, list(st.session_state.messages), request)
     st.session_state.pending_conversation = current_id

@@ -124,6 +124,7 @@ LLM에 전달해 기존 프로젝트를 찾습니다. 확실한 일치는 즉시
 2. 모델이 `run_opencode(project_name, spec)` 호출 여부를 판단합니다.
 3. `data/runs/<run_id>/spec.md`에 상세 작업지시서를 저장합니다.
 4. `projects/<project_name>`에서 `opencode run <지시> --file <spec 경로>`를 실행합니다.
+   등록된 외부 프로젝트는 해당 폴더에서 실행합니다. 작업 폴더는 subprocess의 `cwd`로 지정하며, `run`에서 지원하지 않는 `--dir` 옵션은 전달하지 않습니다.
 5. 실행 결과를 도구 응답으로 OpenAI에 전달해 쉬운 말로 결과를 설명합니다.
 
 같은 프로젝트 이름은 동일 폴더를 재사용합니다. 대화별·프로젝트별 잠금으로
@@ -147,3 +148,9 @@ python -m unittest discover -s tests -v
 
 테스트는 OpenAI 응답을 모의 처리하며, subprocess는 임시 Python 실행 파일을 사용해
 생성/수정, 종료 오류, 미설치, 시간 초과를 검증합니다. 실제 API 과금은 발생하지 않습니다.
+# Execution verification
+
+Projects with a QA policy use gated Build and require `REVIEW_MODEL`. Projects without a policy retain direct execution.
+Missing prerequisites block execution. Verified changes remain in an isolated
+worktree for explicit integration; they are not automatically applied to the project.
+See [EXECUTION_GATES.md](EXECUTION_GATES.md) for setup and enforcement boundaries.

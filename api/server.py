@@ -1,4 +1,4 @@
-"""순차 실행 로컬 일기 검색·분석 서버."""
+"""학습 자료 검색 및 프로젝트 작업 서버."""
 
 import logging
 import os
@@ -21,13 +21,10 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from llm.date_intent import analyze
-from storage.vector_store import VectorStore
 from storage.study_store import StudyStore
 from llm import mathbong_client
 from storage.memory_graph import build_graph, node_id
 from llm.current_time import local_now
-from watcher.diary_sync import DiarySync
 
 load_dotenv(Path(__file__).resolve().parents[1] / ".env")
 logger = logging.getLogger(__name__)
@@ -39,18 +36,9 @@ _models_cache = {"models": [], "expires": 0.0}
 # 시작 시 검색 모델과 데이터를 한 번만 준비한다.
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    app.state.vector_store = VectorStore()
     app.state.study_store = None
     app.state.graphs = {}
-    root = os.getenv("OBSIDIAN_VAULT_PATH", "").strip()
-    app.state.diary_sync = None
-    if root:
-        app.state.diary_sync = DiarySync(app.state.vector_store, root, _request_lock,
-                                        lambda: app.state.graphs.pop("diary", None))
-        app.state.diary_sync.start()
     yield
-    if app.state.diary_sync:
-        app.state.diary_sync.stop()
 
 
 app = FastAPI(title="Second Brain RAG", lifespan=lifespan)
@@ -107,15 +95,17 @@ class HistoryMessage(BaseModel):
 
 class AskRequest(BaseModel):
     work_mode: Literal['plan','build'] = 'plan'
-    approval_id: str | None = None
+    approval_id: str | None = Field(default=None, pattern=r'^[a-f0-9]{32}$')
     conversation_id: str | None = Field(default=None, pattern=r'^[a-f0-9]{32}$')
     model_config = ConfigDict(extra="forbid")
-    mode: Literal["diary", "study"] = "diary"
+    mode: Literal["study"] = "study"
     question: str = Field(min_length=1)
     top_k: int | None = Field(default=None, ge=1, strict=True)
     history: list[HistoryMessage] = Field(default_factory=list, max_length=12)
     workspace_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
     model: str | None = Field(default=None, min_length=1, max_length=200, pattern=r"^\S+$")
+    images: list[str] = Field(default_factory=list, max_length=8)
+    web_search: bool = False
 
     # 공백만 입력한 질문을 검증 단계에서 거부한다.
     @field_validator("question")
@@ -130,6 +120,7 @@ class AskResponse(BaseModel):
     plan: str | None = None
     runs: list[dict] = Field(default_factory=list)
     approval_id: str | None = None
+    approval: dict | None = None
     answer: str
     sources: list[dict]
 
@@ -162,25 +153,17 @@ def models(refresh: bool = False) -> dict:
             return {"models": _models_cache["models"], "default": default, "warning": str(exc)}
 
 
-@app.get("/sync/status")
-def sync_status(request: Request):
-    sync = request.app.state.diary_sync
-    return sync.status if sync else {"state": "disabled"}
-
-
-def get_store(request, mode):
-    if mode == "diary":
-        return request.app.state.vector_store
+def get_store(request, mode="study"):
     if request.app.state.study_store is None:
         path = os.getenv("STUDY_PATH", "").strip()
         if not path:
             raise ValueError(".env에 STUDY_PATH를 지정하세요.")
-        request.app.state.study_store = StudyStore(path, request.app.state.vector_store)
+        request.app.state.study_store = StudyStore(path)
     return request.app.state.study_store
 
 
 @app.get("/graph")
-def graph(request: Request, mode: Literal["diary", "study", "projects"] = "diary"):
+def graph(request: Request, mode: Literal["study", "projects"] = "projects"):
     if mode == 'projects':
         from llm.orchestrator_bridge import call
         try:
@@ -259,23 +242,34 @@ def ask(body: AskRequest, request: Request) -> AskResponse:
 def _ask_serial(body: AskRequest, request: Request, on_retrieved=None, on_status=None) -> AskResponse:
     report = on_status or (lambda message: None)
     report('요청 처리 시작')
+    # Multimodal and web-search requests require the provider directly, not project routing.
+    if body.images or body.web_search:
+        try:
+            answer = mathbong_client.ask(body.question, [], workspace_id=body.workspace_id,
+                                         model=body.model, images=body.images,
+                                         web_search=body.web_search)
+        except (ValueError, RuntimeError) as exc:
+            raise HTTPException(502, str(exc)) from exc
+        return AskResponse(answer=answer, sources=[])
+    clock_question = re.sub(r'\s+', '', body.question)
+    if (re.search(r'몇시|몇월|며칠|몇일|무슨요일|무슨날|몇년도|몇년|날짜|현재시간|지금시간|현재시각', clock_question)
+            and not re.search(r'기록|요약|했|했었|사건|일정|약속|계획|공부|회의', clock_question)):
+        now = local_now()
+        weekday = '월화수목금토일'[now.weekday()]
+        return AskResponse(answer=f'현재는 {now:%Y년 %m월 %d일} {weekday}요일, {now:%H시 %M분 %S초} ({now:%Z}, UTC{now:%z})입니다.', sources=[])
     if body.conversation_id:
         from llm.orchestrator_bridge import dispatch
         try:
             routed = dispatch({'conversation_id':body.conversation_id,'message':body.question,
-                                        'work_mode':body.work_mode,'approval_id':body.approval_id,
+                                          'work_mode':body.work_mode,
+                                          'approval_id':body.approval_id,
                                         'history':[m.model_dump() for m in body.history]}, report)
         except RuntimeError as exc:
             raise HTTPException(502,str(exc)) from exc
         if routed.get('handled'):
-            return AskResponse(answer=routed['reply'],sources=routed.get('sources',[]),approval_id=routed.get('approval_id'),
-                               plan=routed.get('plan'),runs=routed.get('runs',[]))
+            return AskResponse(answer=routed['reply'],sources=routed.get('sources',[]),approval_id=routed.get('approval_id'), approval=routed.get('approval'),
+                                plan=routed.get('plan'),runs=routed.get('runs',[]))
     now = local_now()
-    clock_question = re.sub(r"\s+", "", body.question)
-    if (re.search(r"몇시|몇월|며칠|몇일|무슨요일|무슨날|몇년도|몇년|날짜|현재시간|지금시간|현재시각", clock_question)
-            and not re.search(r"일기|기록|요약|했|했었|사건|일정|약속|계획|공부|회의", clock_question)):
-        weekday = "월화수목금토일"[now.weekday()]
-        return AskResponse(answer=f"현재는 {now:%Y년 %m월 %d일} {weekday}요일, {now:%H시 %M분 %S초} ({now:%Z}, UTC{now:%z})입니다.", sources=[])
     question = body.question
     if body.history:
         recent = []
@@ -290,52 +284,17 @@ def _ask_serial(body: AskRequest, request: Request, on_retrieved=None, on_status
         question = ("이전 대화는 질문의 지시 대상과 맥락을 이해하는 용도로만 사용하세요. "
                     "사실 근거는 새로 검색된 자료를 우선하세요. 현재 질문에 답하세요.\n"
                     f"<conversation>\n{history}\n</conversation>\n현재 질문: {body.question}")
-    if body.mode == "study":
-        report('관련 학습 자료 검색 중')
-        try:
-            chunks = ([] if body.workspace_id and not os.getenv("STUDY_PATH", "").strip()
-                      else get_store(request, "study").search(question, body.top_k))
-            if on_retrieved:
-                on_retrieved(sources_for(chunks))
-            if not chunks and not body.workspace_id:
-                return AskResponse(answer="질문과 관련된 학습 자료를 찾지 못했습니다.", sources=[])
-            report(f'학습 자료 {len(chunks)}개를 참고해 답변 생성 중')
-            answer = mathbong_client.ask(f"현재 시각: {now:%Y-%m-%d %H:%M:%S %Z %z}\n{question}", chunks,
-                                        workspace_id=body.workspace_id, model=body.model)
-        except (ValueError, RuntimeError) as exc:
-            raise HTTPException(status_code=502, detail=str(exc)) from exc
-        return AskResponse(answer=answer, sources=sources_for(chunks))
-    store = request.app.state.vector_store
+    report('관련 학습 자료 검색 중')
     try:
-        # Explicit dates in the new question take precedence over historical dates.
-        date_question = body.question if re.search(
-            r"오늘|어제|그저께|내일|모레|이번|지난|다음|\d.*(?:년|월|일)|\d{4}-\d{2}-\d{2}",
-            body.question) else question
-        report('질문과 검색 날짜 범위 분석 중')
-        intent = analyze(date_question, now, [c["date"] for c in store.chunks if c.get("date")], model=body.model)
-    except RuntimeError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
-    if intent.clarification:
-        return AskResponse(answer=intent.clarification, sources=[])
-    start = intent.start_date.isoformat() if intent.start_date else None
-    end = intent.end_date.isoformat() if intent.end_date else None
-    date_range = f"{start} ~ {end}" if start else ""
-    logger.info("날짜 검색 범위: %s", date_range or "전체")
-    try:
-        report('관련 일기와 키워드 검색 중')
-        chunks = store.search(intent.query.strip() or body.question, body.top_k, start, end)
-    except Exception as exc:
-        logger.exception("벡터 검색 실패")
-        raise HTTPException(status_code=500, detail="일기 검색 중 오류가 발생했습니다.") from exc
-    if on_retrieved:
-        on_retrieved(sources_for(chunks))
-    if not chunks and not body.workspace_id:
-        return AskResponse(answer=f"{date_range or '검색 조건'}에 해당하는 일기 기록이 없습니다.", sources=[])
-    try:
-        report(f'일기 자료 {len(chunks)}개를 참고해 답변 생성 중')
-        answer = mathbong_client.ask(
-            f"현재 시각: {now:%Y-%m-%d %H:%M:%S %Z %z}\n검색 날짜 범위: {date_range or '전체'}\n{question}",
-            chunks, mode="diary", workspace_id=body.workspace_id, model=body.model)
+        chunks = ([] if body.workspace_id and not os.getenv("STUDY_PATH", "").strip()
+                  else get_store(request, "study").search(question, body.top_k))
+        if on_retrieved:
+            on_retrieved(sources_for(chunks))
+        if not chunks and not body.workspace_id:
+            return AskResponse(answer="질문과 관련된 학습 자료를 찾지 못했습니다.", sources=[])
+        report(f'학습 자료 {len(chunks)}개를 참고해 답변 생성 중')
+        answer = mathbong_client.ask(f"현재 시각: {now:%Y-%m-%d %H:%M:%S %Z %z}\n{question}", chunks,
+                                    workspace_id=body.workspace_id, model=body.model)
     except (ValueError, RuntimeError) as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     return AskResponse(answer=answer, sources=sources_for(chunks))

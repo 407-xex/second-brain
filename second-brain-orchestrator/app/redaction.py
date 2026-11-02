@@ -22,14 +22,17 @@ def redact(value):
     return value
 
 
-async def write_redacted(stream, log):
+async def write_redacted(stream, log, on_line=None):
     pending = b""
     dropping = False
     while chunk := await stream.read(4096):
         parts = (pending + chunk).split(b"\n")
         for line in parts[:-1]:
             if not dropping:
-                log.write(redact(line.decode("utf-8", errors="replace")) + "\n")
+                text = redact(line.decode("utf-8", errors="replace"))
+                log.write(text + "\n")
+                if on_line:
+                    await on_line(text)
             dropping = False
         pending = parts[-1]
         if len(pending) > 65536:
@@ -38,4 +41,7 @@ async def write_redacted(stream, log):
             dropping = True
             pending = b""
     if pending and not dropping:
-        log.write(redact(pending.decode("utf-8", errors="replace")))
+        text = redact(pending.decode("utf-8", errors="replace"))
+        log.write(text)
+        if on_line:
+            await on_line(text)

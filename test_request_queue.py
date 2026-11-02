@@ -11,7 +11,7 @@ class RequestQueueTests(unittest.TestCase):
     def test_cancelled_reply_cannot_overwrite_new_request(self):
         with tempfile.TemporaryDirectory() as directory:
             conversations = Conversations(Path(directory) / 'chat.db')
-            identifier = conversations.create('diary')
+            identifier = conversations.create('study')
             release = Event()
             queue = RequestQueue()
             def slow():
@@ -33,7 +33,7 @@ class RequestQueueTests(unittest.TestCase):
     def test_background_answer_stays_with_original_conversation(self):
         with tempfile.TemporaryDirectory() as directory:
             conversations = Conversations(Path(directory) / "chat.db")
-            original = conversations.create("diary")
+            original = conversations.create("study")
             other = conversations.create("study")
             messages = [{"role": "user", "content": "question"}]
             conversations.save(original, messages)

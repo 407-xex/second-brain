@@ -20,10 +20,10 @@ def show_graph_window(conversations, identifier, load_graph):
     if conversation is None:
         st.info('연결된 대화가 없거나 삭제되었습니다.')
         return
-    dataset = st.radio('그래프 자료', ['projects', 'diary', 'study', 'active'], horizontal=True,
-                       index=3, key='integrated_graph_dataset',
+    dataset = st.radio('그래프 자료', ['projects', 'study', 'active'], horizontal=True,
+                       index=2, key='integrated_graph_dataset',
                        format_func=lambda value: {'active':'현재 활성 노드', 'projects':'프로젝트(RAG)',
-                                                  'diary':'일기','study':'학습 자료'}[value])
+                                                  'study':'학습 자료'}[value])
     if st.button('그래프 데이터 새로고침'):
         load_graph.clear()
 
@@ -44,7 +44,8 @@ def show_graph_window(conversations, identifier, load_graph):
                 if not sources:
                     st.info('현재 활성 노드가 없습니다. 질문하면 검색에 사용된 자료가 여기에 표시됩니다.')
                     return
-                kinds = set('projects' if s.get('project') else current['mode'] for s in sources)
+                kinds = set('projects' if s.get('project') else s.get('kind',current['mode']) for s in sources if s.get('node_id'))
+                kinds.intersection_update({'projects','study'})
                 nodes, edges = {}, {}
                 for kind in sorted(kinds):
                     partial = active_graph(load_graph(kind), sources)

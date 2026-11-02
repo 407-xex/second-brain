@@ -15,6 +15,11 @@ button{border:1px solid #363944;border-radius:20px;background:#101218;color:#c7c
 .map{height:calc(100vh - 66px);min-height:180px}
 .keyword-search{height:66px;padding:10px 16px;display:flex;align-items:center;gap:10px;background:#101419;font:12px sans-serif}.keyword-search input{flex:1;min-width:0;background:#080c12;border:1px solid #53677d;border-radius:8px;padding:10px;color:#e9f1ff;font:inherit}.keyword-search label{color:#c5d9f2}.keyword-search output{color:#adc5df;white-space:nowrap}
 .flight{position:absolute;left:20px;bottom:65px;display:flex;gap:5px;flex-wrap:wrap;max-width:220px}.flight button{min-width:42px;min-height:42px;touch-action:none}canvas:focus-visible{outline:1px solid #d6c3a3;outline-offset:-4px}#detail{left:auto;right:20px;max-width:min(440px,65%);max-height:45%;overflow:auto;pointer-events:auto}.top .count:last-child{max-width:50%}.bottom>div{display:flex;gap:4px}#status{font-size:10px}
+body{background:#101419}
+.map{height:454px;min-height:454px}
+.keyword-search{flex-shrink:0;height:auto;min-height:60px;flex-wrap:wrap}
+.search-summary{flex:0 1 auto;max-height:190px;overflow:auto;padding:12px 16px;border-top:1px solid #303c48;color:#c5d9e7;font:12px/1.7 sans-serif;overflow-wrap:anywhere}
+.search-summary p{margin:0 0 8px}.search-summary details{padding:7px 0;border-top:1px solid #27313b}.search-summary summary{cursor:pointer;color:#ead9b9}.search-summary .evidence{white-space:pre-line;color:#aabdc9}
 </style></head>
 <body><div class="map" role="group" aria-label="파일과 핵심 키워드로 이루어진 별자리 지도. 검색된 파일과 하위 키워드가 밝아집니다.">
 <canvas id="canvas" tabindex="0" aria-label="3D 기억 지도. 클릭 후 WASD 이동, Q E 상하, 드래그 시선 회전. Escape 이동 해제."></canvas>
@@ -24,6 +29,7 @@ button{border:1px solid #363944;border-radius:20px;background:#101218;color:#c7c
 <div class="bottom"><span><span class="dot"></span><span id="status"></span></span><div><button id="view">2D 보기</button><button id="zoomOut" aria-label="후진 또는 축소">−</button> <button id="zoomIn" aria-label="전진 또는 확대">+</button> <button id="reset">처음 위치</button></div></div>
 </div>
 <form class="keyword-search" id="keywordForm" role="search"><label for="keywordInput">키워드 찾기</label><input id="keywordInput" type="search" placeholder="인물 · 감정 · 주제 검색" autocomplete="off"><button type="button" id="clearKeyword">지우기</button><output id="keywordCount" aria-live="polite"></output></form>
+<section id="searchSummary" class="search-summary" aria-label="활성 노드 설명"><p>키워드를 입력하면 활성화된 노드의 의미와 연결 근거를 정리해 보여드립니다.</p></section>
 <script>
 const data = __GRAPH_DATA__;
 const canvas=document.getElementById('canvas'),ctx=canvas.getContext('2d'),detail=document.getElementById('detail');
@@ -50,6 +56,34 @@ const edges=links.filter(e=>{const limit=id=>byId.get(id).kind==='keyword'?3:4;i
 let searchActive=false;const searchNodes=new Set(),searchScores=new Map();let searchEdges=[];
 const relevance=n=>searchActive?(searchScores.get(n.id)||0):Math.max(0,...[n.id,...(n.parents||[])].filter(id=>active.has(id)).map(id=>Math.max(.15,Math.min(1,active.get(id)))));
 const isActive=n=>searchActive?searchNodes.has(n.id):active.has(n.id)||(n.parents||[]).some(id=>active.has(id));
+function summarizeSearch(query){
+ const panel=document.getElementById('searchSummary');panel.replaceChildren();
+ const text=(parent,tag,value,cls)=>{const el=document.createElement(tag);el.textContent=value;if(cls)el.className=cls;parent.append(el);return el;};
+ if(!query){text(panel,'p','키워드를 입력하면 활성화된 노드의 의미와 연결 근거를 정리해 보여드립니다.');return;}
+ const selected=nodes.filter(n=>searchNodes.has(n.id)).sort((a,b)=>(searchScores.get(b.id)||0)-(searchScores.get(a.id)||0)||a.label.localeCompare(b.label));
+ if(!selected.length){text(panel,'p',`“${query}”에 해당하는 노드가 없습니다. 다른 표현으로 검색해보세요.`);return;}
+ const keywords=selected.filter(n=>n.kind==='keyword'),documents=selected.filter(n=>n.kind!=='keyword');
+ text(panel,'p',`“${query}” 관련 자료·프로젝트 ${documents.length}개와 키워드 ${keywords.length}개가 활성화되었습니다.`);
+ const relations=data.edges.filter(e=>searchNodes.has(e.source)&&searchNodes.has(e.target));
+ const ranked=[...keywords].sort((a,b)=>relations.filter(e=>e.source===b.id||e.target===b.id).length-relations.filter(e=>e.source===a.id||e.target===a.id).length);
+ const themes=ranked.slice(0,5).map(n=>n.label);
+ text(panel,'p',themes.length?`이 노드들은 “${query}”을 중심으로 ${themes.join(', ')}이라는 개념이 어떤 자료에서 함께 다뤄지는지 보여주는 묶음입니다.`:`이 노드들은 “${query}”과 관련된 자료 및 프로젝트의 연결 범위를 보여줍니다.`);
+ const sentences=new Set();
+ for(const n of selected){
+  const evidence=n.kind==='keyword'?(n.parents||[]).filter(id=>searchNodes.has(id)).map(id=>n.evidence_by_file?.[id]||n.evidence):[n.evidence];
+  for(const value of evidence.filter(Boolean))for(const sentence of String(value).split(/(?<=[.!?。])\s+|\n+/)){
+   const line=sentence.trim();if(line.length>15&&line.length<=500)sentences.add(line);
+  }
+ }
+ const terms=[query,...themes].map(s=>s.toLocaleLowerCase());
+ const score=line=>terms.reduce((sum,t)=>sum+Number(line.toLocaleLowerCase().includes(t)),0);
+ const evidence=[...sentences].sort((a,b)=>score(b)-score(a)).filter(s=>score(s)>0).slice(0,3);
+ if(evidence.length)text(panel,'p','공통 맥락을 보여주는 근거: '+evidence.join(' '),'evidence');
+ else text(panel,'p','현재 저장된 근거만으로 이 묶음의 구체적인 의미를 더 설명하기는 어렵습니다.');
+ const shared=ranked.filter(n=>(n.parents||[]).filter(id=>searchNodes.has(id)).length>1).slice(0,3);
+ if(shared.length)text(panel,'p',shared.map(n=>`“${n.label}”은 활성 자료 ${(n.parents||[]).filter(id=>searchNodes.has(id)).length}개를 연결하는 공통 주제입니다.`).join(' '));
+ text(panel,'p','저장된 근거와 연결 구조를 종합한 요약이며, 연결만으로 원인이나 의도를 단정하지 않습니다.');
+}
 function searchKeywords(){
  const normalize=value=>String(value||'').normalize('NFKC').toLocaleLowerCase();
  const query=normalize(document.getElementById('keywordInput').value.trim());
@@ -80,7 +114,7 @@ function searchKeywords(){
     if(!pairs.has(pair)){pairs.add(pair);searchEdges.push({...e,a:byId.get(e.source),b:byId.get(e.target),searchLink:true});}
    }
  }
- document.getElementById('keywordCount').textContent=query?`${matches}개 일치 · ${searchNodes.size}개 연결`:'';keys.clear();
+ document.getElementById('keywordCount').textContent=query?`${matches}개 일치 · ${searchNodes.size}개 연결`:'';keys.clear();summarizeSearch(query);
 }
 document.getElementById('keywordForm').onsubmit=e=>{e.preventDefault();searchKeywords();};
 document.getElementById('keywordInput').addEventListener('input',searchKeywords);
@@ -148,7 +182,9 @@ function draw(now){requestAnimationFrame(draw);if(now-last<16||document.hidden)r
    }
    ctx.beginPath();ctx.arc(p.x,p.y,(focus?r+1:r)*(child?1:.42),0,Math.PI*2);ctx.fillStyle=dim?(folder?'#886046':'#484f5b'):folder?(lit?'#ffdfb0':'#ffad66'):child?(lit?'#fff0cd':categoryColors[n.category]||'#ae9570'):(lit?'#ffffff':'#c7e6ff');ctx.fill();
    if(lit){const halo=ctx.createRadialGradient(p.x,p.y,0,p.x,p.y,r*(2+strength*5));halo.addColorStop(0,folder?'#ffce8a90':'#d5eaff90');halo.addColorStop(1,'#00000000');ctx.fillStyle=halo;ctx.beginPath();ctx.arc(p.x,p.y,r*(2+strength*5),0,Math.PI*2);ctx.fill();}
-   if(focus||(searchActive&&strength===1)||(threeD?p.z<260:zoom>=1.8)){ctx.font='12px sans-serif';ctx.fillStyle=active.size&&!lit?'#646b78':'#e0d6c3';ctx.fillText(n.label.split('/').pop().slice(0,32),p.x+r+6,p.y+3);}ctx.globalAlpha=1;}
+    // Selection is independent of retrieval/search highlights and stays fully visible.
+    if(n===selected){ctx.globalAlpha=1;const glow=ctx.createRadialGradient(p.x,p.y,0,p.x,p.y,r*5);glow.addColorStop(0,'#b4f7d5cc');glow.addColorStop(.2,'#55e69c88');glow.addColorStop(.55,'#37c88130');glow.addColorStop(1,'#37c88100');ctx.fillStyle=glow;ctx.beginPath();ctx.arc(p.x,p.y,r*5,0,Math.PI*2);ctx.fill();}
+    if(focus||(searchActive&&strength===1)||(threeD?p.z<260:zoom>=1.8)){ctx.font='12px sans-serif';ctx.fillStyle=n===selected?'#87f4b9':active.size&&!lit?'#646b78':'#e0d6c3';ctx.fillText(n.label.split('/').pop().slice(0,32),p.x+r+6,p.y+3);}ctx.globalAlpha=1;}
  if(data.phase==='searching'){ctx.beginPath();ctx.arc(w/2,h*.53,35+(t*18)%130,0,Math.PI*2);ctx.strokeStyle='#b7c9ef25';ctx.stroke();}
 }
 requestAnimationFrame(draw);

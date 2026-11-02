@@ -24,9 +24,7 @@ class MemoryGraphTests(unittest.TestCase):
     def test_stream_emits_actual_sources_before_answer(self):
         chunk = {"metadata": {"file": "a.md"}, "text": "example", "score": .9}
         store = SimpleNamespace(chunks=[{"file": "a.md"}], search=lambda *args: [chunk])
-        intent = SimpleNamespace(clarification=None, start_date=None, end_date=None, query="test")
-        server.app.state.vector_store = store
-        with patch.object(server, "analyze", return_value=intent), \
+        with patch.object(server, "get_store", return_value=store), \
                 patch.object(server.mathbong_client, "ask", return_value="answer"):
             response = TestClient(server.app).post("/ask/stream", json={"question": "test"})
         import json

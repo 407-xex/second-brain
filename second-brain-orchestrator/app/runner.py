@@ -3,6 +3,7 @@ import os
 import re
 import signal
 import hashlib
+import json
 from pathlib import Path
 from uuid import uuid4
 from .redaction import redact, write_redacted
@@ -11,10 +12,30 @@ from .progress import report
 
 class Runner:
     @staticmethod
+    def final_reply(output):
+        """Extract the last assistant text turn, excluding tool and progress output."""
+        messages = {}
+        last = None
+        for line in output.splitlines():
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(event, dict) or event.get('type') != 'text':
+                continue
+            part = event.get('part', {})
+            if not isinstance(part, dict) or not isinstance(part.get('text'), str):
+                continue
+            last = part.get('messageID') or part.get('id') or 'final'
+            messages.setdefault(last, {})[part.get('id', 'text')] = part['text']
+        text = '\n\n'.join(messages.get(last, {}).values())
+        return re.sub(r'\x1b\[[0-?]*[ -/]*[@-~]', '', text).strip()
+
+    @staticmethod
     def snapshot(root):
         result = {}
         for directory, dirs, names in os.walk(root, followlinks=False):
-            dirs[:] = [d for d in dirs if d not in {'.git','.venv','venv','node_modules','__pycache__'} and not (Path(directory)/d).is_symlink()]
+            dirs[:] = [d for d in dirs if d not in {'.git','.venv','venv','node_modules','__pycache__','dist','build','data','logs','.next','.cache','coverage'} and not (Path(directory)/d).is_symlink()]
             for name in names:
                 file = Path(directory)/name
                 if file.is_symlink():
@@ -39,21 +60,29 @@ class Runner:
         if not isinstance(spec, str) or not spec.strip() or len(spec) > 50000:
             return {"status": "error", "message": "작업 지시서가 비어 있거나 너무 깁니다."}
         async with self.locks.setdefault(project_name, asyncio.Lock()):
-            return await self._run(conversation, project_name, spec)
+            policy_path = self.settings.database.parent / 'policies' / f'{project_name}.json'
+            # Projects without a QA policy retain the original direct execution flow.
+            if not policy_path.exists():
+                return await self._run(conversation, project_name, spec)
+            from .execution_gate import ExecutionGate
+            return await ExecutionGate(self).run(conversation, project_name, spec)
 
-    async def _run(self, conversation, name, spec):
+    async def _run(self, conversation, name, spec, *, worktree=None, port=None, breaker=None):
         settings = self.settings
         root = settings.projects.resolve()
         path = root / name
         registered = next((p for p in self.database.projects() if p['name'] == name), None)
         if registered:
             path = Path(registered['path'])
+        original_path = path
+        if worktree is not None:
+            path = worktree
         run_id = uuid4().hex
         result = {"run_id": run_id, "project_name": name, "status": "error"}
         process = None
         started = False
         try:
-            if path.is_symlink() or (not registered and path.resolve().parent != root):
+            if path.is_symlink() or (worktree is None and not registered and path.resolve().parent != root):
                 raise ValueError("잘못된 프로젝트 경로입니다.")
             if registered and not path.is_dir():
                 raise ValueError('등록된 프로젝트 폴더가 없습니다.')
@@ -62,20 +91,36 @@ class Runner:
             run_dir = settings.database.parent / "runs" / run_id
             run_dir.mkdir(parents=True)
             spec_path = run_dir / "spec.md"
-            spec_path.write_text(redact(spec), encoding="utf-8")
-            self.database.start(run_id, conversation, name, path, spec_path)
+            # The configured provider can drop arguments on parallel tool calls.
+            tool_protocol = (
+                '\n\n도구 호출 호환성 지침: 도구는 반드시 한 번에 하나씩 순차 호출하세요. '
+                '한 응답에 여러 도구 호출을 보내거나 병렬 호출 래퍼를 사용하지 마세요. '
+                '각 도구 결과를 받은 뒤 다음 도구를 호출하세요. '
+                'shell에는 command, read에는 path 등 필수 인자를 명시하세요. '
+                '이 지침은 병렬 탐색 권장보다 우선합니다.\n'
+            )
+            spec_path.write_text(redact(spec + tool_protocol), encoding="utf-8")
+            self.database.start(run_id, conversation, name, original_path, spec_path)
             started = True
             result.update(project_path=str(path), spec_path=str(spec_path))
-            args = [settings.binary, "run", "첨부한 사용자 작업 지시를 수행하세요. 폴더 구조와 코드를 직접 살펴 원인과 해결 방법을 판단하세요. 코드 읽기·쓰기와 터미널 명령을 사용하고 브라우저나 GUI 조작을 전제로 삼지 마세요. 완료한 결과 또는 막힌 이유를 보고하세요.", "--dir", str(path)]
+            # Select the project through subprocess cwd; run does not support --dir.
+            args = [settings.binary, "run", "첨부한 사용자 작업 지시를 수행하세요. 폴더 구조와 코드를 직접 살펴 원인과 해결 방법을 판단하세요. 코드 읽기·쓰기와 터미널 명령을 사용하고 브라우저나 GUI 조작을 전제로 삼지 마세요. 완료한 결과 또는 막힌 이유를 보고하세요."]
             if settings.code_model:
                 args += ["--model", settings.code_model]
-            args += ["--file", str(spec_path)]
+            args += ["--format", "json", "--file", str(spec_path)]
             log_path = run_dir / "output.log"
             with log_path.open("w", encoding="utf-8") as log:
+                env = dict(os.environ)
+                if port is not None:
+                    env.update(PORT=str(port), SECOND_BRAIN_PORT=str(port))
                 process = await asyncio.create_subprocess_exec(
                     *args, cwd=path, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
-                    stdin=asyncio.subprocess.DEVNULL, start_new_session=(os.name != "nt"))
-                reader = asyncio.create_task(write_redacted(process.stdout, log))
+                    stdin=asyncio.subprocess.DEVNULL, env=env, start_new_session=(os.name != "nt"))
+                async def on_line(line):
+                    if breaker and breaker.event(line):
+                        report('동일 오류 3회 누적 · 실행 조기 종료')
+                        await self.stop(process)
+                reader = asyncio.create_task(write_redacted(process.stdout, log, on_line))
                 report(f'OpenCode 프로세스 실행됨 · PID {process.pid} · 결과 대기 중')
                 try:
                     await asyncio.wait_for(process.wait(), timeout=settings.code_timeout)
@@ -88,6 +133,9 @@ class Runner:
                     if process.returncode is None:
                         await self.stop(process)
                     await reader
+                if breaker and breaker.trip:
+                    result.update(status='blocked', message='CIRCUIT_BREAKER: 동일 오류 3회 누적',
+                                  circuit_breaker=breaker.trip)
             with log_path.open("rb") as log:
                 log.seek(0, 2)
                 length = log.tell()
@@ -105,6 +153,7 @@ class Runner:
                                'modified':sorted(k for k in before.keys() & after.keys() if before[k]!=after[k])}
             result['cli_process'] = {'pid':process.pid,'returncode':process.returncode,'running':process.returncode is None}
             full_output = redact(log_path.read_text(encoding='utf-8', errors='replace'))
+            result['final_reply'] = self.final_reply(full_output)
             plain_output = re.sub(r'\x1b\[[0-9;]*m', '', full_output)
             tool_error = bool(re.search(
                 r'SchemaError\(Missing key|permission requested: doom_loop|'

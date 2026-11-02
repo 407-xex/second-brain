@@ -18,20 +18,20 @@ class ModelSelectionTests(unittest.TestCase):
                 AskRequest(question="question", model=model)
         self.assertEqual(AskRequest(question="question", model="provider/model").model, "provider/model")
 
-    def test_selected_model_reaches_provider_in_both_modes(self):
+    def test_selected_model_reaches_provider_in_study_mode(self):
         store = SimpleNamespace(chunks=[], search=lambda *args: [])
-        request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(vector_store=store)))
-        for mode in ("diary", "study"):
+        request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(study_store=store)))
+        for mode in ("study",):
             with patch("api.server.get_store", return_value=store), patch.object(
                     mathbong_client, "ask", return_value="answer") as ask:
-                result = _ask_serial(AskRequest(question="2026년 9월 29일 일기 요약",
+                result = _ask_serial(AskRequest(question="학습 자료 요약",
                     mode=mode, model="chosen-model", workspace_id="a" * 32), request)
                 self.assertEqual(result.answer, "answer")
                 self.assertEqual(ask.call_args.kwargs["model"], "chosen-model")
 
     def test_provider_payload_uses_explicit_or_shared_default(self):
         with patch.dict(os.environ, {"MATHBONG_API_KEY": "test", "MATHBONG_DEFAULT_MODEL": "shared"}):
-            for mode in ("diary", "study"):
+            for mode in ("study",):
                 for selected, expected in (("chosen", "chosen"), (None, "shared")):
                     response = io.BytesIO(json.dumps({"choices": [{"message": {"content": "answer"}}]}).encode())
                     with patch.object(mathbong_client, "urlopen", return_value=response) as send:

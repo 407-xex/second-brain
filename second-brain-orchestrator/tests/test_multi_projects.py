@@ -79,3 +79,23 @@ class MultiProjectTests(unittest.IsolatedAsyncioTestCase):
             result = await self.workflow.dispatch(self.body('build'))
             self.assertIn('프로젝트를 지정', result['reply'])
         self.service.runner.run.assert_not_called()
+
+    async def test_reference_does_not_limit_existing_target(self):
+        self.workflow.bind('chat', 'frontend')
+        self.service.selection.json.return_value = {'action':'task','reply':'수정','spec':'backend 수정','target_project':'backend'}
+        self.workflow.execute = AsyncMock(return_value={'reply':'완료'})
+        await self.workflow.dispatch(self.body('build'))
+        self.assertEqual(self.workflow.execute.call_args.args[1]['name'], 'backend')
+        self.assertEqual(self.workflow.state('chat')['projects'], ['frontend'])
+
+    async def test_new_project_uses_products_not_reference_folder(self):
+        self.workflow.bind('chat', 'frontend')
+        self.service.settings = SimpleNamespace(projects=self.root/'products')
+        self.service.selection.json.return_value = {'action':'task','reply':'생성','spec':'별도 앱 생성',
+            'target_kind':'new','project_slug':'new-app'}
+        self.workflow.execute = AsyncMock(return_value={'reply':'완료'})
+        await self.workflow.dispatch(self.body('build'))
+        project = self.workflow.execute.call_args.args[1]
+        self.assertEqual(Path(project['path']).parent, (self.root/'products').resolve())
+        self.assertTrue(Path(project['path']).is_dir())
+        self.assertEqual(self.workflow.state('chat')['projects'], ['frontend'])

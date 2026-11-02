@@ -99,3 +99,4 @@ class Conversations:
     def delete(self, identifier):
         with self.connect() as db:
             db.execute("DELETE FROM conversations WHERE id=?", (identifier,))
+            db.execute('DELETE FROM graph_activity WHERE conversation_id=?', (identifier,))

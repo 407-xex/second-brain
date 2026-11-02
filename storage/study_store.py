@@ -1,7 +1,6 @@
 """study 폴더만 읽어 별도의 메모리 인덱스로 검색한다."""
 
 import logging
-import os
 from pathlib import Path
 
 import numpy as np
@@ -10,15 +9,13 @@ from storage.keywords import extract_keywords, file_keywords, keyword_overlap
 
 
 class StudyStore:
-    def __init__(self, root: str, embedding_store):
+    def __init__(self, root: str, embedding_store=None):
         self.root = Path(root).expanduser().resolve()
         if not self.root.is_dir() or self.root.name.casefold() != "study":
             raise ValueError("STUDY_PATH에 존재하는 study 폴더를 지정하세요.")
-        diary = os.getenv("OBSIDIAN_VAULT_PATH", "").strip()
-        if diary:
-            diary_root = Path(diary).expanduser().resolve()
-            if self.root.is_relative_to(diary_root) or diary_root.is_relative_to(self.root):
-                raise ValueError("study와 일기 폴더는 서로 포함되지 않는 별도 폴더여야 합니다.")
+        if embedding_store is None:
+            from storage.embeddings import Embeddings
+            embedding_store = Embeddings()
         self.embedding_store = embedding_store
         self.chunks = []
         for path in sorted(self.root.rglob("*.md")):

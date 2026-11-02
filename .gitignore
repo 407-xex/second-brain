@@ -6,10 +6,8 @@
 *.pem
 *.key
 
-# Personal records, embeddings, conversation history and concept evidence
+# Local data, conversation history and concept evidence
 /data/
-/chunks.json*
-/embedded_chunks.json*
 *.sqlite*
 *.db
 *.db-*

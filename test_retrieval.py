@@ -14,7 +14,7 @@ class RetrievalTests(unittest.TestCase):
         self.assertEqual(relevant_indices(np.array([.1, -.2])).tolist(), [])
         self.assertEqual(relevant_indices(np.array([])).tolist(), [])
 
-    def test_date_scope_includes_low_scoring_sections(self):
+    def test_explicit_scope_includes_low_scoring_sections(self):
         self.assertEqual(set(relevant_indices(np.array([.9, .1, .8]), [0, 1], True)), {0, 1})
 
 
