@@ -121,6 +121,7 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
             plan = await workflow.dispatch(SimpleNamespace(conversation_id='chat', message='제목 변경', history=[],
                 work_mode='plan', approval_id=None))
             self.assertIn('approval', plan)
+            self.assertNotIn('실행 여부를 선택하세요', plan['reply'])
             result = await workflow.dispatch(SimpleNamespace(conversation_id='chat', message='허용', history=[],
                 work_mode='build', approval_id=plan['approval']['id']))
             self.assertEqual(result['reply'].split('\n\n')[0], '변경 완료')

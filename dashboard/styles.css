@@ -54,7 +54,59 @@
 [data-testid="stBottomBlockContainer"] { max-width: 1040px; padding: 1rem 2.8rem 1.5rem; }
 [data-testid="stChatInput"] { background: #232729; border: 1px solid #424844; border-radius: 18px; box-shadow: 0 8px 32px #0002; }
 [data-testid="stChatInput"]:focus-within { border-color: var(--accent); }
-[data-testid="stChatInput"] textarea { min-height: 64px; color: var(--ink); padding-top: 18px; }
+.st-key-prompt_composer [data-testid="stChatInput"] textarea {
+  box-sizing: border-box;
+  line-height: 20px;
+  min-height: 20px !important;
+  max-height: 140px !important;
+  padding: 0 !important;
+  margin: 0;
+  border: 0;
+  overflow-y: auto !important;
+  resize: none;
+  color: var(--ink);
+}
+.st-key-prompt_composer [data-testid="stChatInput"] {
+  box-sizing: border-box;
+  padding-top: 0;
+  padding-bottom: 0;
+}
+/* Keep text and submit controls in one compact row, including multiline input. */
+.st-key-prompt_composer [data-testid="stChatInput"] > div {
+  padding-top: 0;
+  padding-bottom: 5px;
+  flex: 0 0 auto;
+  height: auto;
+  min-height: 0;
+}
+.st-key-prompt_composer [data-testid="stChatInput"] > div > div:has(textarea) {
+  flex-direction: row;
+  flex-wrap: nowrap;
+  align-items: flex-end;
+  flex: 0 0 auto;
+  gap: 8px;
+}
+.st-key-prompt_composer [data-testid="stChatInput"] div:has(> textarea) {
+  flex: 1 1 0;
+  width: auto;
+  min-width: 0;
+  align-items: flex-start;
+}
+.st-key-prompt_composer [data-testid="stChatInput"] div:has(> textarea) + div {
+  flex: 0 0 auto;
+  width: auto;
+  align-self: flex-end;
+}
+.st-key-prompt_composer [data-testid="stChatInputInstructions"] {
+  display: none;
+}
+/* Use native content sizing instead of the widget's calculated height. */
+@supports (field-sizing: content) {
+  .st-key-prompt_composer [data-testid="stChatInput"] textarea {
+    field-sizing: content;
+    height: auto !important;
+  }
+}
 .st-key-prompt_composer { background: #232729; border: 1px solid #424844; border-radius: 18px; padding: 8px 12px 10px; margin-top: 12px; box-shadow: 0 8px 32px #0002; }
 .st-key-prompt_composer:focus-within { border-color: var(--accent); }
 .st-key-prompt_composer [data-testid="stChatInput"] { border: 0; box-shadow: none; background: transparent; }

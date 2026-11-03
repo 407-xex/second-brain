@@ -22,6 +22,7 @@ class FolderRequest(BaseModel):
 
 
 class DispatchRequest(BaseModel):
+    attachment_paths: list[str] = Field(default_factory=list, max_length=16)
     work_mode: Literal['plan','build','staged_build'] = 'plan'
     staged_action: Literal['continue'] | None = None
     approval_id: str | None = Field(default=None, pattern=r'^[a-f0-9]{32}$')

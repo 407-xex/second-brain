@@ -3,6 +3,7 @@
 import json
 import os
 import socket
+import sys
 from html import escape
 from datetime import datetime
 from pathlib import Path
@@ -15,7 +16,14 @@ from conversations import Conversations
 from request_queue import RequestQueue
 from progress import Progress
 
-load_dotenv(Path(__file__).resolve().parents[1] / ".env")
+# Streamlit adds dashboard/ to sys.path, but shared modules live at the project root.
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from llm.attachments import prepare_uploads
+
+load_dotenv(PROJECT_ROOT / ".env")
 API_PORT = int(os.getenv("API_PORT", "8000"))
 DASHBOARD_PORT = int(os.getenv("DASHBOARD_PORT", "8501"))
 API_BASE_URL = f"http://localhost:{API_PORT}"
@@ -67,12 +75,13 @@ def load_models(refresh: bool = False) -> dict:
                 "warning": "모델 목록에 연결할 수 없습니다. 목록을 새로고침해 주세요."}
 
 
-def ask_api(question: str, mode: str = "study", on_retrieved=None, history=(), workspace_id=None, model=None, conversation_id=None, work_mode='plan', approval_id=None, progress=None) -> dict:
+def ask_api(question: str, mode: str = "study", on_retrieved=None, history=(), workspace_id=None, model=None, conversation_id=None, work_mode='plan', approval_id=None, progress=None, images=(), attachments=()) -> dict:
     """Return an assistant message, including recoverable API errors."""
     request = Request(
         f"{API_BASE_URL}/ask/stream",
         data=json.dumps({"question": question, "mode": mode, "workspace_id": workspace_id, "model": model, "conversation_id":conversation_id,
                           "work_mode":work_mode,"approval_id":approval_id,
+                         "images": list(images), "attachments": list(attachments),
                          "history": [{"role": m["role"], "content": m["content"][:4000]}
                                      for m in history if not m.get("error")][-12:]}).encode("utf-8"),
         headers={"Content-Type": "application/json"},
@@ -141,6 +150,8 @@ def render_message(message: dict, conversation_id: str | None = None) -> None:
     """Render an answer and its optional source previews."""
     with st.chat_message(message["role"], avatar=":material/person:" if message["role"] == "user" else ":material/auto_awesome:"):
         st.markdown(message["content"])
+        if message.get('attachments'):
+            st.caption('첨부: '+', '.join(message['attachments']))
         usage = message.get('usage')
         if usage is not None and usage.get('total_tokens', 0) > 0:
             st.caption(f"이 요청 · 입력 {usage['prompt_tokens']:,} + 출력 {usage['completion_tokens']:,} = {usage['total_tokens']:,} 토큰"
@@ -345,33 +356,13 @@ def render_request_settings(conversation_id):
     """Show the per-request project, model, and execution controls."""
     global selected_model, valid_model
     work_mode = st.session_state.get('prompt_mode_'+conversation_id, 'plan')
+    project_control, model_control, mode_control, refresh_control = st.columns(
+        [1.45, 1.35, .9, .18], gap='small', vertical_alignment='center')
     try:
-        projects = project_api('/projects')
-        binding = project_api('/conversation-project/'+conversation_id)
+        projects = project_api('/projects', timeout=3)
+        binding = project_api('/conversation-project/'+conversation_id, timeout=3)
         active_projects = binding.get('projects', [binding['project']] if binding.get('project') else [])
         project_lookup = {project['name']: project for project in projects}
-        selection = (conversation_id, tuple(active_projects))
-        if not busy and st.session_state.get('checked_project_selection') != selection:
-            # Refresh a connected project's analysis once when this conversation is opened.
-            st.session_state.checked_project_selection = selection
-            if active_projects:
-                failures = []
-                with st.spinner('연결된 프로젝트의 변경 사항을 확인하고 분석을 갱신하고 있습니다.'):
-                    for name in active_projects:
-                        try:
-                            project = project_lookup[name]
-                            project_api('/projects/register',
-                                        {'project_name': name, 'path': project['path']}, timeout=3600)
-                        except (OSError, ValueError, KeyError):
-                            failures.append(name)
-                load_graph.clear()
-                if failures:
-                    st.session_state['project_refresh_error_'+conversation_id] = (
-                        '분석 갱신에 실패한 프로젝트: '+', '.join(failures)+
-                        '. 대화를 다시 선택하면 재시도합니다.')
-                else:
-                    st.session_state.pop('project_refresh_error_'+conversation_id, None)
-                st.rerun()
         refresh_error = st.session_state.get('project_refresh_error_'+conversation_id)
         if refresh_error:
             st.warning(refresh_error)
@@ -384,8 +375,6 @@ def render_request_settings(conversation_id):
         else:
             project_label = '프로젝트 설정'
 
-        project_control, model_control, mode_control, refresh_control = st.columns(
-            [1.45, 1.35, .9, .18], gap='small', vertical_alignment='center')
         with project_control:
             with st.popover(project_label, icon=':material/folder:', use_container_width=True):
                 notice = st.session_state.pop('project_notice_'+conversation_id, None)
@@ -423,22 +412,6 @@ def render_request_settings(conversation_id):
                         save_projects(conversation_id, [*active_projects, result['project_name']])
                     load_graph.clear()
                     st.rerun()
-        with model_control:
-            selected_model = st.selectbox('이번 요청의 답변 모델', model_ids, key='selected_model',
-                                          disabled=not model_ids, placeholder='사용 가능한 모델 없음',
-                                          label_visibility='collapsed')
-            valid_model = selected_model in model_ids
-        with mode_control:
-            work_mode = st.radio('작업 모드', ['plan', 'build'], horizontal=True,
-                                 format_func=lambda value: 'Plan' if value == 'plan' else 'Build',
-                                 key='prompt_mode_'+conversation_id, disabled=busy,
-                                 label_visibility='collapsed',
-                                 help='Plan: 설명과 계획만 · Build: 즉시 실행')
-        with refresh_control:
-            if st.button('', icon=':material/refresh:', help='모델 목록 새로고침',
-                         key='refresh_model_list', use_container_width=True):
-                st.session_state.refresh_models = True
-                st.rerun()
     except HTTPError as error:
         try:
             detail = json.load(error).get('detail')
@@ -451,6 +424,22 @@ def render_request_settings(conversation_id):
         st.error(str(error))
     except OSError:
         st.warning('프로젝트 연결 상태를 불러오지 못했습니다. 개발 백엔드 상태를 확인해주세요.')
+    with model_control:
+        selected_model = st.selectbox('이번 요청의 답변 모델', model_ids, key='selected_model',
+                                      disabled=not model_ids, placeholder='사용 가능한 모델 없음',
+                                      label_visibility='collapsed')
+        valid_model = selected_model in model_ids
+    with mode_control:
+        work_mode = st.radio('작업 모드', ['plan', 'build'], horizontal=True,
+                             format_func=lambda value: 'Plan' if value == 'plan' else 'Build',
+                             key='prompt_mode_'+conversation_id, disabled=busy,
+                             label_visibility='collapsed',
+                             help='Plan: 설명과 계획만 · Build: 즉시 실행')
+    with refresh_control:
+        if st.button('', icon=':material/refresh:', help='모델 목록 새로고침',
+                     key='refresh_model_list', use_container_width=True):
+            st.session_state.refresh_models = True
+            st.rerun()
     if catalog.get('warning'):
         st.caption(catalog['warning'])
     return work_mode
@@ -488,14 +477,37 @@ with chat_scroll:
 approval_id = st.session_state.pop('pending_plan_approval', None)
 with chat_column.container(key='prompt_composer'):
     work_mode = render_request_settings(current_id)
-    question = st.chat_input("내 자료에 물어보거나, 프로젝트 수정을 요청하세요…",
-                             disabled=busy or not valid_model) or suggestion
+    prompt = st.chat_input("질문하고 이미지나 문서를 함께 첨부하세요…",
+                           accept_file='multiple',
+                           file_type=['png', 'jpg', 'jpeg', 'gif', 'webp', 'txt', 'md', 'csv', 'json',
+                                      'py', 'js', 'ts', 'html', 'css', 'pdf', 'docx'],
+                           disabled=busy or not valid_model)
+    if prompt:
+        question = prompt.text.strip() or ('첨부한 자료를 분석하고 설명해주세요.' if prompt.files else '')
+        uploaded_files = list(prompt.files)
+    else:
+        question = suggestion
+        uploaded_files = []
 if approval_id:
     question = '계획 실행을 허용합니다.'
     work_mode = 'build'
 if question:
+    try:
+        images, attachments, attachment_names = prepare_uploads(uploaded_files)
+    except ValueError as error:
+        st.error(str(error))
+        st.stop()
     history = list(st.session_state.messages)
-    user_message = {"role": "user", "content": '계획 실행을 허용했습니다.' if approval_id else question}
+    attachment_payload = {'images': images, 'documents': attachments}
+    if not images and not attachments:
+        previous = next((m['attachment_payload'] for m in reversed(history)
+                         if m.get('attachment_payload')), {})
+        images = previous.get('images', [])
+        attachments = previous.get('documents', [])
+    user_message = {"role": "user", "content": '계획 실행을 허용했습니다.' if approval_id else question,
+                    "attachments": attachment_names}
+    if attachment_names:
+        user_message['attachment_payload'] = attachment_payload
     st.session_state.messages.append(user_message)
     conversations.save(current_id, st.session_state.messages)
     from functools import partial
@@ -517,7 +529,7 @@ if question:
             raise
     request = partial(synchronized_request, question.strip(), mode, history=history, request_id=graph_request_id,
                        conversation_id=current_id, model=selected_model,work_mode=work_mode,
-                       approval_id=approval_id,progress=progress)
+                       approval_id=approval_id,progress=progress, images=images, attachments=attachments)
     st.session_state.pending_request = st.session_state.request_queue.submit(
         conversations, current_id, list(st.session_state.messages), request)
     st.session_state.pending_conversation = current_id

@@ -1,8 +1,9 @@
 fastapi
 uvicorn
-streamlit
+streamlit>=1.64.0
 sentence-transformers
 torch
 python-dotenv
 pydantic
 numpy
+pypdf

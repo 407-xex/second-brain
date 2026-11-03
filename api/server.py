@@ -6,6 +6,8 @@ import sys
 import json
 import re
 import time
+import base64
+from uuid import uuid4
 from queue import Queue
 from contextlib import asynccontextmanager
 from datetime import datetime
@@ -93,6 +95,11 @@ class HistoryMessage(BaseModel):
     content: str = Field(max_length=4000)
 
 
+class Attachment(BaseModel):
+    name: str = Field(min_length=1, max_length=255)
+    text: str = Field(min_length=1, max_length=80_000)
+
+
 class AskRequest(BaseModel):
     work_mode: Literal['plan','build'] = 'plan'
     approval_id: str | None = Field(default=None, pattern=r'^[a-f0-9]{32}$')
@@ -105,6 +112,7 @@ class AskRequest(BaseModel):
     workspace_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
     model: str | None = Field(default=None, min_length=1, max_length=200, pattern=r"^\S+$")
     images: list[str] = Field(default_factory=list, max_length=8)
+    attachments: list[Attachment] = Field(default_factory=list, max_length=8)
     web_search: bool = False
 
     # 공백만 입력한 질문을 검증 단계에서 거부한다.
@@ -242,11 +250,51 @@ def ask(body: AskRequest, request: Request) -> AskResponse:
 def _ask_serial(body: AskRequest, request: Request, on_retrieved=None, on_status=None) -> AskResponse:
     report = on_status or (lambda message: None)
     report('요청 처리 시작')
-    # Multimodal and web-search requests require the provider directly, not project routing.
-    if body.images or body.web_search:
+    if body.conversation_id and (body.images or body.attachments):
+        from llm.orchestrator_bridge import dispatch
+        directory = Path(__file__).resolve().parents[1] / 'data' / 'attachments' / uuid4().hex
+        directory.mkdir(parents=True, exist_ok=True)
+        paths = []
+        for index, attachment in enumerate(body.attachments):
+            path = directory / f'{index}-{Path(attachment.name).name}.txt'
+            path.write_text(attachment.text, encoding='utf-8')
+            paths.append(str(path))
+        for index, image in enumerate(body.images):
+            match = re.fullmatch(r'data:image/(png|jpeg|gif|webp);base64,(.+)', image, re.DOTALL)
+            if not match:
+                raise HTTPException(422, '올바른 이미지 첨부 형식이 아닙니다.')
+            try:
+                data = base64.b64decode(match[2], validate=True)
+            except ValueError as exc:
+                raise HTTPException(422, '이미지 데이터를 읽을 수 없습니다.') from exc
+            path = directory / f'image-{index}.{match[1]}'
+            path.write_bytes(data)
+            paths.append(str(path))
         try:
-            answer = mathbong_client.ask(body.question, [], workspace_id=body.workspace_id,
+            routed = dispatch({'conversation_id': body.conversation_id,
+                               'message': body.question + '\n\n첨부 자료 경로 (읽어서 작업에 참고하세요):\n' + '\n'.join(paths),
+                               'attachment_paths': paths,
+                               'work_mode': body.work_mode, 'approval_id': body.approval_id,
+                               'history': [m.model_dump() for m in body.history]}, report)
+        except RuntimeError as exc:
+            raise HTTPException(502, str(exc)) from exc
+        if routed.get('handled'):
+            return AskResponse(answer=routed['reply'], sources=routed.get('sources', []),
+                               runs=routed.get('runs', []), plan=routed.get('plan'),
+                               approval_id=routed.get('approval_id'), approval=routed.get('approval'))
+        if body.work_mode == 'build':
+            raise HTTPException(409, '첨부 작업을 실행할 프로젝트를 연결한 뒤 다시 요청해주세요. 일꾼은 실행되지 않았습니다.')
+    # Attachments require the provider directly, not project routing.
+    if body.images or body.attachments or body.web_search:
+        try:
+            question = body.question
+            if body.history:
+                question = ('이전 대화 (현재 질문의 맥락):\n' +
+                            json.dumps([m.model_dump() for m in body.history], ensure_ascii=False) +
+                            '\n현재 질문:\n' + question)
+            answer = mathbong_client.ask(question, [], workspace_id=body.workspace_id,
                                          model=body.model, images=body.images,
+                                         attachments=[attachment.model_dump() for attachment in body.attachments],
                                          web_search=body.web_search)
         except (ValueError, RuntimeError) as exc:
             raise HTTPException(502, str(exc)) from exc
