@@ -12,7 +12,7 @@ from urllib.request import Request, urlopen
 
 import streamlit as st
 from dotenv import load_dotenv
-from conversations import Conversations
+from conversations import Conversations, set_approval_outcome
 from request_queue import RequestQueue
 from progress import Progress
 
@@ -82,7 +82,8 @@ def ask_api(question: str, mode: str = "study", on_retrieved=None, history=(), w
         data=json.dumps({"question": question, "mode": mode, "workspace_id": workspace_id, "model": model, "conversation_id":conversation_id,
                           "work_mode":work_mode,"approval_id":approval_id,
                          "images": list(images), "attachments": list(attachments),
-                         "history": [{"role": m["role"], "content": m["content"][:4000]}
+                         "history": [{"role": m["role"], "content": (m["content"] if len(m["content"]) <= 12000 else
+                                     m["content"][:6000] + '\n[중간 내용 생략]\n' + m["content"][-5980:])}
                                      for m in history if not m.get("error")][-12:]}).encode("utf-8"),
         headers={"Content-Type": "application/json"},
         method="POST",
@@ -107,7 +108,8 @@ def ask_api(question: str, mode: str = "study", on_retrieved=None, history=(), w
         if not isinstance(sources, list) or not all(isinstance(item, dict) for item in sources):
             raise ValueError("Invalid sources")
         return {"role": "assistant", "content": payload["answer"], "sources": sources, "approval_id":payload.get('approval_id'),
-                'approval':payload.get('approval'),'plan':payload.get('plan'),'runs':payload.get('runs',[]),'usage':payload.get('usage')}
+                'approval':payload.get('approval'),'plan':payload.get('plan'),'runs':payload.get('runs',[]),
+                'generated_image': payload.get('generated_image'), 'usage':payload.get('usage')}
     except HTTPError as error:
         if error.code == 422:
             message = "⚠️ 요청 형식이 서버와 맞지 않습니다. 서버를 최신 코드로 재시작해주세요."
@@ -150,50 +152,102 @@ def render_message(message: dict, conversation_id: str | None = None) -> None:
     """Render an answer and its optional source previews."""
     with st.chat_message(message["role"], avatar=":material/person:" if message["role"] == "user" else ":material/auto_awesome:"):
         st.markdown(message["content"])
+        generated = message.get('generated_image')
+        if isinstance(generated, dict) and isinstance(generated.get('path'), str):
+            try:
+                st.image(generated['path'], caption=f"생성 비율: {generated.get('aspect_ratio', '알 수 없음')}")
+                st.caption(f"로컬 저장: {generated['path']}")
+            except (OSError, ValueError):
+                st.warning('생성 이미지를 로컬 경로에서 찾지 못했습니다.')
         if message.get('attachments'):
             st.caption('첨부: '+', '.join(message['attachments']))
-        usage = message.get('usage')
-        if usage is not None and usage.get('total_tokens', 0) > 0:
-            st.caption(f"이 요청 · 입력 {usage['prompt_tokens']:,} + 출력 {usage['completion_tokens']:,} = {usage['total_tokens']:,} 토큰"
-                       + (f" · 사용량 미제공 {usage['missing_calls']}회" if usage.get('missing_calls') else ''))
-        if message.get('plan'):
+        runs = message.get('runs', [])
+        sources = message.get('sources', [])
+
+        # Give the plan the primary width; Streamlit stacks these columns on narrow screens.
+        if message.get('plan') and runs:
+            plan_column, runs_column = st.columns([5, 2], vertical_alignment='center')
+            with plan_column:
+                if message.get('plan'):
+                    with st.expander('처음 세운 작업 계획'):
+                        st.markdown(message['plan'])
+            with runs_column:
+                for index, run in enumerate(runs, 1):
+                    st.caption(f"실행 {index} · 상태: {run.get('status')} · 종료 코드: {run.get('returncode', '없음')}")
+        elif message.get('plan'):
             with st.expander('처음 세운 작업 계획'):
                 st.markdown(message['plan'])
+        elif runs:
+            for index, run in enumerate(runs, 1):
+                st.caption(f"실행 {index} · 상태: {run.get('status')} · 종료 코드: {run.get('returncode', '없음')}")
         approval = message.get('approval')
+        outcome = message.get('approval_outcome')
+        if outcome == 'allowed':
+            st.success('허용됨: 이 계획의 실행을 요청했습니다.')
+        elif outcome == 'declined':
+            st.error('실행하지 않음: 이 계획을 취소했습니다.')
         if (isinstance(approval, dict) and isinstance(approval.get('id'), str)
-                and approval['id'] not in st.session_state.get('declined_plan_approvals', [])):
+                and outcome not in ('allowed', 'declined')
+                and approval['id'] not in st.session_state.get('declined_plan_approvals', [])
+                and approval['id'] not in st.session_state.get('invalidated_plan_approvals', [])):
             allow, decline = st.columns(2)
             if allow.button('허용', key='allow_plan_'+approval['id'], disabled=busy):
+                set_approval_outcome(st.session_state.messages, approval['id'], 'allowed')
+                conversations.save(conversation_id, st.session_state.messages)
                 st.session_state.pending_plan_approval = approval['id']
                 st.rerun()
             if decline.button('실행하지 않음', key='decline_plan_'+approval['id'], disabled=busy):
+                set_approval_outcome(st.session_state.messages, approval['id'], 'declined')
                 st.session_state.declined_plan_approvals = [*st.session_state.get('declined_plan_approvals', []), approval['id']]
+                conversations.save(conversation_id, st.session_state.messages)
+                if conversation_id:
+                    try:
+                        project_api('/conversation-approvals/'+conversation_id+'/decline',
+                                    {'approval_id': approval['id']}, timeout=3)
+                    except (OSError, ValueError, HTTPError):
+                        pass
                 st.rerun()
-        if message.get('runs'):
-            logs = []
-            for index, run in enumerate(message['runs'],1):
-                st.caption(f"실행 {index} · 상태: {run.get('status')} · 종료 코드: {run.get('returncode', '없음')}")
-                changed = run.get('files',{})
-                for field, label in [('created','생성'),('modified','수정'),('deleted','삭제')]:
+        changed_files = []
+        logs = []
+        if runs:
+            for index, run in enumerate(runs, 1):
+                changed = run.get('files', {})
+                for field, label in [('created', '생성'), ('modified', '수정'), ('deleted', '삭제')]:
                     if changed.get(field):
-                        st.text(label+': '+', '.join(changed[field]))
+                        changed_files.append(label + ': ' + ', '.join(changed[field]))
                 logs.append(f"실행 {index}\n로그 경로: {run.get('log_path','없음')}\n{run.get('output','')}")
-            from log_copy import copy_log
-            copy_log('\n\n'.join(logs))
-        if message.get("sources"):
-            with st.expander(f"참고한 자료 {len(message['sources'])}개", icon=":material/library_books:"):
-                for index, source in enumerate(message["sources"], 1):
-                    identifier = source.get("file") or source.get("filename") or source.get("id") or f"출처 {index}"
-                    st.write(f"{index}. {identifier}")
-                    st.caption(f"날짜: {source.get('date') or '날짜 미상'}")
-                    score = source.get("score")
-                    if isinstance(score, (int, float)):
-                        st.caption(f"유사도: {score:.3f}")
-                    text = source.get("text")
-                    st.text(text[:200] + ("..." if len(text) > 200 else "")
-                            if isinstance(text, str) else "본문 미리보기가 제공되지 않았습니다.")
-                    if index < len(message["sources"]):
-                        st.divider()
+        if sources:
+            # Keep file changes, the log action, and sources in one responsive group.
+            files_column, log_column, sources_column = st.columns([3, 1.4, 2.1], gap='small', vertical_alignment='center')
+            with files_column:
+                for changed_file in changed_files:
+                    st.caption(changed_file)
+            with log_column:
+                if runs:
+                    from log_copy import copy_log
+                    copy_log('\n\n'.join(logs))
+            with sources_column:
+                with st.expander(f"참고한 자료 {len(sources)}개", icon=":material/library_books:"):
+                    for index, source in enumerate(sources, 1):
+                        identifier = source.get("file") or source.get("filename") or source.get("id") or f"출처 {index}"
+                        st.write(f"{index}. {identifier}")
+                        st.caption(f"날짜: {source.get('date') or '날짜 미상'}")
+                        score = source.get("score")
+                        if isinstance(score, (int, float)):
+                            st.caption(f"유사도: {score:.3f}")
+                        text = source.get("text")
+                        st.text(text[:200] + ("..." if len(text) > 200 else "")
+                                if isinstance(text, str) else "본문 미리보기가 제공되지 않았습니다.")
+                        if index < len(sources):
+                            st.divider()
+        elif runs:
+            files_column, log_column = st.columns([3, 1.4], gap='small', vertical_alignment='center')
+            with files_column:
+                for changed_file in changed_files:
+                    st.caption(changed_file)
+            with log_column:
+                from log_copy import copy_log
+                copy_log('\n\n'.join(logs))
 
 
 st.set_page_config(page_title="Second Brain", page_icon=":material/neurology:", layout="wide")
@@ -202,6 +256,8 @@ st.markdown(f"<style>{Path(__file__).with_name('styles.css').read_text(encoding=
 
 if "messages" not in st.session_state:
     st.session_state.messages = []
+if "invalidated_plan_approvals" not in st.session_state:
+    st.session_state.invalidated_plan_approvals = []
 if "api_connected" not in st.session_state:
     st.session_state.api_connected = check_health()
 conversations = Conversations()
@@ -229,19 +285,31 @@ def request_status(conversation_id=None):
         own = st.session_state.get('pending_conversation') == conversation_id
         label = '답변을 작성하고 있어요' if own else '이전 대화의 답변을 작성하고 있어요'
         with st.chat_message('assistant', avatar=':material/auto_awesome:'):
-            st.markdown(f'<div class="answer-loading" role="status" aria-live="polite">'
-                        f'<span class="answer-dots" aria-hidden="true"><i></i><i></i><i></i></span>'
-                        f'<span>{label}</span></div>', unsafe_allow_html=True)
-            st.caption('화면을 이동해도 요청한 대화에 저장됩니다.')
+            loading_column, _ = st.columns([3, 5], vertical_alignment='center')
+            with loading_column:
+                st.markdown(f'<div class="answer-loading" role="status" aria-live="polite">'
+                            f'<span class="answer-dots" aria-hidden="true"><i></i><i></i><i></i></span>'
+                            f'<span>{label}</span></div>', unsafe_allow_html=True)
             progress = st.session_state.get('request_progress')
             if progress:
                 elapsed, steps = progress.snapshot()
-                st.caption(f"{steps[-1][1]} · {elapsed}초 경과")
-                with st.expander('진행 상황 열기', expanded=False):
-                    for seconds, message in steps:
-                        st.text(f'{seconds:>4}초  {message}')
-                    st.caption('실제 처리 단계입니다. 모델의 비공개 내부 추론을 표시하는 것은 아닙니다.')
-            if st.button('답변 중지', icon=':material/stop_circle:', key='stop_pending_answer'):
+                with st.container(key='progress_status'):
+                    # The wider left column keeps the control aligned with the message content.
+                    progress_column, status_column = st.columns(
+                        [6.8, 5], gap='large', vertical_alignment='center')
+                    with progress_column:
+                        with st.expander('진행 상황 열기', expanded=False):
+                            for seconds, message in steps:
+                                st.text(f'{seconds:>4}초  {message}')
+                            st.caption('실제 처리 단계입니다. 모델의 비공개 내부 추론을 표시하는 것은 아닙니다.')
+                    with status_column:
+                        st.caption(f"{steps[-1][1]} · {elapsed}초 경과")
+            stop_column, notice_column = st.columns([2, 5], vertical_alignment='center')
+            with stop_column:
+                stop_requested = st.button('답변 중지', icon=':material/stop_circle:', key='stop_pending_answer')
+            with notice_column:
+                st.caption('중지는 답변 수신·저장을 취소합니다. 이미 전송된 API 호출이나 실행 중인 OpenCode 작업은 계속될 수 있습니다.')
+            if stop_requested:
                 if st.session_state.request_queue.cancel():
                     target = st.session_state.get('pending_conversation')
                     saved = conversations.load(target) if target else None
@@ -252,7 +320,6 @@ def request_status(conversation_id=None):
                     st.session_state.pop('pending_request',None)
                     st.session_state.pop('pending_conversation',None)
                 st.rerun(scope='app')
-            st.caption('중지는 답변 수신·저장을 취소합니다. 이미 전송된 API 호출이나 실행 중인 OpenCode 작업은 계속될 수 있습니다.')
 
 
 @st.fragment(run_every="1s")
@@ -477,7 +544,7 @@ with chat_scroll:
 approval_id = st.session_state.pop('pending_plan_approval', None)
 with chat_column.container(key='prompt_composer'):
     work_mode = render_request_settings(current_id)
-    prompt = st.chat_input("질문하고 이미지나 문서를 함께 첨부하세요…",
+    prompt = st.chat_input("질문하거나, 대화 맥락을 반영한 그림을 요청하세요…",
                            accept_file='multiple',
                            file_type=['png', 'jpg', 'jpeg', 'gif', 'webp', 'txt', 'md', 'csv', 'json',
                                       'py', 'js', 'ts', 'html', 'css', 'pdf', 'docx'],
@@ -488,10 +555,22 @@ with chat_column.container(key='prompt_composer'):
     else:
         question = suggestion
         uploaded_files = []
-if approval_id:
+is_plan_approval = approval_id is not None
+if is_plan_approval:
     question = '계획 실행을 허용합니다.'
     work_mode = 'build'
 if question:
+    if not is_plan_approval:
+        previous_approvals = [message['approval']['id'] for message in st.session_state.messages
+                              if isinstance(message.get('approval'), dict)
+                              and isinstance(message['approval'].get('id'), str)]
+        st.session_state.invalidated_plan_approvals = list(dict.fromkeys([
+            *st.session_state.invalidated_plan_approvals, *previous_approvals]))
+        try:
+            project_api('/conversation-approvals/'+current_id+'/invalidate', {}, timeout=3)
+        except (OSError, ValueError, HTTPError):
+            # The dispatch endpoint also invalidates approvals before handling this turn.
+            pass
     try:
         images, attachments, attachment_names = prepare_uploads(uploaded_files)
     except ValueError as error:
@@ -504,12 +583,12 @@ if question:
                          if m.get('attachment_payload')), {})
         images = previous.get('images', [])
         attachments = previous.get('documents', [])
-    user_message = {"role": "user", "content": '계획 실행을 허용했습니다.' if approval_id else question,
-                    "attachments": attachment_names}
-    if attachment_names:
-        user_message['attachment_payload'] = attachment_payload
-    st.session_state.messages.append(user_message)
-    conversations.save(current_id, st.session_state.messages)
+    if not is_plan_approval:
+        user_message = {"role": "user", "content": question, "attachments": attachment_names}
+        if attachment_names:
+            user_message['attachment_payload'] = attachment_payload
+        st.session_state.messages.append(user_message)
+        conversations.save(current_id, st.session_state.messages)
     from functools import partial
     from uuid import uuid4
     progress = Progress()

@@ -153,6 +153,19 @@ def create_app(settings=None, client=None, folder_picker=None):
                 await asyncio.gather(task,return_exceptions=True)
         return StreamingResponse(stream(),media_type='application/x-ndjson')
 
+    @app.post('/conversation/{identifier}/approvals/invalidate')
+    async def invalidate_approvals(identifier: str):
+        async with app.state.workflow.locks.setdefault(identifier, asyncio.Lock()):
+            invalidated = app.state.workflow.invalidate_plan_approvals(identifier)
+        return {'invalidated': invalidated}
+
+    @app.post('/conversation/{identifier}/approvals/decline')
+    async def decline_approval(identifier: str, body: dict):
+        approval_id = body.get('approval_id')
+        async with app.state.workflow.locks.setdefault(identifier, asyncio.Lock()):
+            declined = app.state.workflow.decline_plan_approval(identifier, approval_id)
+        return {'declined': declined}
+
     @app.get('/conversation-project/{identifier}')
     def bound_project(identifier: str):
         return app.state.workflow.state(identifier)

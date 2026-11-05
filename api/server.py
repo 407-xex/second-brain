@@ -72,6 +72,18 @@ def bind_conversation_project(identifier: str, body: dict):
     return call('/conversation-project/'+identifier,body)
 
 
+@app.post('/conversation-approvals/{identifier}/invalidate')
+def invalidate_conversation_approvals(identifier: str) -> dict:
+    from llm.orchestrator_bridge import call
+    return call('/conversation/'+identifier+'/approvals/invalidate', {})
+
+
+@app.post('/conversation-approvals/{identifier}/decline')
+def decline_conversation_approval(identifier: str, body: dict) -> dict:
+    from llm.orchestrator_bridge import call
+    return call('/conversation/'+identifier+'/approvals/decline', body)
+
+
 @app.post('/projects/register')
 def project_register(body: ProjectFolder):
     from llm.orchestrator_bridge import call
@@ -92,12 +104,25 @@ def project_select_folder():
 
 class HistoryMessage(BaseModel):
     role: Literal["user", "assistant"]
-    content: str = Field(max_length=4000)
+    content: str = Field(max_length=12000)
 
 
 class Attachment(BaseModel):
     name: str = Field(min_length=1, max_length=255)
     text: str = Field(min_length=1, max_length=80_000)
+
+
+class ImageGenerationRequest(BaseModel):
+    prompt: str = Field(min_length=1, max_length=4_000)
+    aspect_ratio: Literal["1:1", "16:9", "9:16", "4:3", "3:4"] = "1:1"
+    model: str | None = Field(default=None, min_length=1, max_length=200, pattern=r"^\S+$")
+
+    @field_validator("prompt")
+    @classmethod
+    def validate_prompt(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("이미지 설명을 입력하세요.")
+        return value.strip()
 
 
 class AskRequest(BaseModel):
@@ -131,6 +156,44 @@ class AskResponse(BaseModel):
     approval: dict | None = None
     answer: str
     sources: list[dict]
+    generated_image: dict | None = None
+
+
+@app.post("/images/generate")
+def image_generate(body: ImageGenerationRequest) -> dict:
+    """Generate and retain an image locally for safe dashboard display."""
+    try:
+        image, mime_type = mathbong_client.generate_image(body.prompt, body.aspect_ratio, body.model)
+    except (ValueError, RuntimeError) as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    suffix = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp"}.get(mime_type, ".png")
+    image_id = uuid4().hex
+    directory = Path(__file__).resolve().parents[1] / "data" / "generated-images"
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / f"{image_id}{suffix}"
+    path.write_bytes(image)
+    return {"id": image_id, "path": str(path), "mime_type": mime_type,
+            "data_url": f"data:{mime_type};base64,{base64.b64encode(image).decode('ascii')}",
+            "aspect_ratio": body.aspect_ratio, "prompt": body.prompt}
+
+
+IMAGE_REQUEST = re.compile(
+    r"(?:그림|이미지|삽화|일러스트|포스터|사진|image|illustration|draw|paint|generate)"
+    r".{0,40}(?:그려|그려줘|만들어|생성|제작|보여|draw|paint|make|create|generate)|"
+    r"(?:그려|그려줘|만들어|생성|제작|draw|paint|create|generate).{0,40}"
+    r"(?:그림|이미지|삽화|일러스트|포스터|사진|image|illustration)|"
+    r"(?:그려(?:줘|주세요)?|draw|paint)\b", re.IGNORECASE)
+
+
+def is_image_request(question: str) -> bool:
+    """Avoid routing ordinary mentions of images into image generation."""
+    return bool(IMAGE_REQUEST.search(question))
+
+
+def create_conversation_image(body: AskRequest) -> dict:
+    prompt = mathbong_client.build_image_prompt(
+        body.question, [message.model_dump() for message in body.history], body.model)
+    return image_generate(ImageGenerationRequest(prompt=prompt, aspect_ratio="1:1"))
 
 
 # 서버 상태 확인용 응답을 반환한다.
@@ -250,6 +313,16 @@ def ask(body: AskRequest, request: Request) -> AskResponse:
 def _ask_serial(body: AskRequest, request: Request, on_retrieved=None, on_status=None) -> AskResponse:
     report = on_status or (lambda message: None)
     report('요청 처리 시작')
+    if is_image_request(body.question):
+        report('대화 맥락으로 이미지 프롬프트 작성 중')
+        try:
+            generated = create_conversation_image(body)
+        except (ValueError, RuntimeError, HTTPException) as exc:
+            detail = exc.detail if isinstance(exc, HTTPException) else str(exc)
+            raise HTTPException(status_code=502, detail=detail) from exc
+        report('이미지를 생성하고 저장했습니다')
+        return AskResponse(answer='대화 맥락을 반영한 이미지를 생성했습니다.', sources=[],
+                           generated_image=generated)
     if body.conversation_id and (body.images or body.attachments):
         from llm.orchestrator_bridge import dispatch
         directory = Path(__file__).resolve().parents[1] / 'data' / 'attachments' / uuid4().hex
@@ -332,15 +405,16 @@ def _ask_serial(body: AskRequest, request: Request, on_retrieved=None, on_status
         question = ("이전 대화는 질문의 지시 대상과 맥락을 이해하는 용도로만 사용하세요. "
                     "사실 근거는 새로 검색된 자료를 우선하세요. 현재 질문에 답하세요.\n"
                     f"<conversation>\n{history}\n</conversation>\n현재 질문: {body.question}")
-    report('관련 학습 자료 검색 중')
+    study_enabled = bool(os.getenv('STUDY_PATH', '').strip())
+    report('관련 학습 자료 검색 중' if study_enabled else '답변 생성 중')
     try:
-        chunks = ([] if body.workspace_id and not os.getenv("STUDY_PATH", "").strip()
-                  else get_store(request, "study").search(question, body.top_k))
+        chunks = get_store(request, "study").search(question, body.top_k) if study_enabled else []
         if on_retrieved:
             on_retrieved(sources_for(chunks))
-        if not chunks and not body.workspace_id:
+        if study_enabled and not chunks and not body.workspace_id:
             return AskResponse(answer="질문과 관련된 학습 자료를 찾지 못했습니다.", sources=[])
-        report(f'학습 자료 {len(chunks)}개를 참고해 답변 생성 중')
+        if study_enabled:
+            report(f'학습 자료 {len(chunks)}개를 참고해 답변 생성 중')
         answer = mathbong_client.ask(f"현재 시각: {now:%Y-%m-%d %H:%M:%S %Z %z}\n{question}", chunks,
                                     workspace_id=body.workspace_id, model=body.model)
     except (ValueError, RuntimeError) as exc:

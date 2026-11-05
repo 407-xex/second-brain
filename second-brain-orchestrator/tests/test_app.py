@@ -78,6 +78,25 @@ class Tests(unittest.TestCase):
             self.assertEqual(result.status_code, 409)
             self.assertIn("취소", result.json()["detail"])
 
+    def test_approval_invalidation_and_decline_routes(self):
+        client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(
+            create=AsyncMock(return_value=response("안녕하세요")))))
+        with TestClient(create_app(self.settings, client)) as api:
+            conversation_id = "a" * 32
+            first = api.app.state.workflow.save_plan_approval(conversation_id, {"spec": "first"})
+            second = api.app.state.workflow.save_plan_approval(conversation_id, {"spec": "second"})
+
+            declined = api.post(f"/conversation/{conversation_id}/approvals/decline",
+                                json={"approval_id": first})
+            self.assertEqual(declined.status_code, 200)
+            self.assertEqual(declined.json(), {"declined": True})
+            self.assertIsNone(api.app.state.workflow.take_plan_approval(conversation_id, first))
+
+            invalidated = api.post(f"/conversation/{conversation_id}/approvals/invalidate")
+            self.assertEqual(invalidated.status_code, 200)
+            self.assertEqual(invalidated.json(), {"invalidated": 1})
+            self.assertIsNone(api.app.state.workflow.take_plan_approval(conversation_id, second))
+
     def test_real_subprocess_reuses_folder_and_handles_errors(self):
         async def run():
             from dataclasses import replace

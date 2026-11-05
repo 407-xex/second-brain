@@ -35,6 +35,16 @@ def conversation_title(question):
     return topic[:40-len(suffix)].rstrip()+suffix
 
 
+def set_approval_outcome(messages, approval_id, outcome):
+    """Store a user's decision on the assistant card that requested approval."""
+    for message in messages:
+        approval = message.get('approval')
+        if isinstance(approval, dict) and approval.get('id') == approval_id:
+            message['approval_outcome'] = outcome
+            return True
+    return False
+
+
 class Conversations:
     def __init__(self, path=DB_PATH):
         self.path = path

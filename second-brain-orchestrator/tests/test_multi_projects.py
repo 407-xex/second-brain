@@ -65,7 +65,7 @@ class MultiProjectTests(unittest.IsolatedAsyncioTestCase):
         self.workflow.bind_projects('chat', ['frontend', 'backend'])
         self.service.selection.json.side_effect = [
             {'action':'task', 'reply':'수정', 'spec':'수정 요청', 'target_project':'backend'},
-            {'passed':True, 'retry':False, 'reply':'완료', 'correction':''}]
+            {'passed':True, 'retry':False, 'items':[{'task':'수정','status':'completed','detail':'완료'}], 'correction':''}]
         await self.workflow.dispatch(self.body('build'))
         self.assertEqual(self.service.runner.run.call_args.args[1], 'backend')
         self.catalog.scan.assert_not_called()

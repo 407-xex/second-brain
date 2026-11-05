@@ -11,6 +11,7 @@ Streamlit 대시보드에서 대화를 관리하고, FastAPI와 내부 오케스
 - Plan, Build
 - 프로젝트와 학습 자료의 기억 그래프 및 현재 검색 노드 표시
 - 모델 선택, 대화 저장, 진행 상태와 토큰 사용량 표시
+- 채팅 문맥을 반영한 이미지 생성, 로컬 파일 저장 및 대화 내 표시
 - 실행 로그 및 생성·수정·삭제 파일 표시
 
 ## 설치
@@ -25,6 +26,9 @@ cp .env.example .env
 
 `.env`에 `MATHBONG_API_KEY`, `MATHBONG_BASE_URL`,
 `MATHBONG_DEFAULT_MODEL`을 설정합니다.
+이미지 생성을 사용하려면 제공자가 지원하는 이미지 모델을 `MATHBONG_IMAGE_MODEL`에 설정하세요
+(기본값: `gpt-image-1`). 채팅에서 그림을 요청하면 직전 대화와 현재 요청을 바탕으로
+이미지 프롬프트를 만들며, 생성 파일은 `data/generated-images/`에 저장됩니다.
 학습 자료 검색을 사용하려면 `STUDY_PATH`를 Markdown 파일이 있는
 `Study` 폴더의 절대 경로로 지정하세요.
 

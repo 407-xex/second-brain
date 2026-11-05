@@ -57,7 +57,7 @@ class Runner:
     async def run(self, conversation, project_name, spec):
         if not isinstance(project_name, str) or not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", project_name):
             return {"status": "error", "message": "프로젝트 이름은 영문 소문자, 숫자, 밑줄, 하이픈으로 정해주세요."}
-        if not isinstance(spec, str) or not spec.strip() or len(spec) > 50000:
+        if not isinstance(spec, str) or not spec.strip() or len(spec) > 300000:
             return {"status": "error", "message": "작업 지시서가 비어 있거나 너무 깁니다."}
         async with self.locks.setdefault(project_name, asyncio.Lock()):
             policy_path = self.settings.database.parent / 'policies' / f'{project_name}.json'
@@ -104,7 +104,7 @@ class Runner:
             started = True
             result.update(project_path=str(path), spec_path=str(spec_path))
             # Select the project through subprocess cwd; run does not support --dir.
-            args = [settings.binary, "run", "첨부한 사용자 작업 지시를 수행하세요. 폴더 구조와 코드를 직접 살펴 원인과 해결 방법을 판단하세요. 코드 읽기·쓰기와 터미널 명령을 사용하고 브라우저나 GUI 조작을 전제로 삼지 마세요. 완료한 결과 또는 막힌 이유를 보고하세요."]
+            args = [settings.binary, "run", "첨부한 인계 문서의 이전 작업 맥락, 현재 사용자 원문, 유지 조건을 읽고 작업하세요. 최신 요청이 과거 요청보다 우선합니다. 실제 폴더 구조와 로컬 변경을 확인해 원인과 구현 방법을 판단하세요. UI 변경은 브라우저 도구가 사용 가능하면 화면도 검증하고, 불가능하면 미확인이라고 보고하세요. 실제 변경, 실행한 검증과 남은 문제를 간결하게 보고하세요."]
             if settings.code_model:
                 args += ["--model", settings.code_model]
             args += ["--format", "json", "--file", str(spec_path)]

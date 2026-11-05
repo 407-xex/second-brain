@@ -125,6 +125,9 @@
   .welcome-symbol { font-size: 40px; margin-bottom: 12px; }
   .welcome p { font-size: 13px; }
   [data-testid="stChatMessage"] { padding: 16px 8px; }
+  /* Stack the progress control and its status before either column becomes unreadable. */
+  .st-key-progress_status [data-testid="stHorizontalBlock"] { flex-direction: column; gap: .5rem; }
+  .st-key-progress_status [data-testid="stHorizontalBlock"] > [data-testid="stColumn"] { flex: 1 1 100% !important; min-width: 0; width: 100%; }
 }
 .answer-loading { display: flex; align-items: center; gap: 12px; min-height: 32px; color: var(--accent, #c5ad86); }
 .answer-dots { display: inline-flex; gap: 5px; align-items: center; }

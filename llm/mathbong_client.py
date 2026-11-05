@@ -2,12 +2,95 @@
 
 import json
 import os
+import base64
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 from llm.file_tools import FileWorkspace, TOOLS
 from llm.usage import record
+
+
+ASPECT_SIZES = {
+    "1:1": "1024x1024",
+    "16:9": "1536x864",
+    "9:16": "864x1536",
+    "4:3": "1365x1024",
+    "3:4": "1024x1365",
+}
+
+
+def build_image_prompt(request: str, history: list[dict], model: str | None = None) -> str:
+    """Turn a chat request and its recent context into an image-model prompt."""
+    key = os.getenv("MATHBONG_API_KEY", "").strip()
+    if not key:
+        raise ValueError(".env의 MATHBONG_API_KEY 설정이 필요합니다.")
+    context = [
+        {"role": item["role"], "content": item["content"]}
+        for item in history[-12:]
+        if item.get("role") in {"user", "assistant"} and isinstance(item.get("content"), str)
+    ]
+    context.append({"role": "user", "content": request})
+    host = os.getenv("MATHBONG_BASE_URL", "https://llm.mathbong.com/v1").rstrip("/")
+    payload = {"model": model or os.getenv("MATHBONG_DEFAULT_MODEL", "bssm-codex-gpt-5.5"),
+               "messages": [
+                   {"role": "system", "content":
+                    "You write prompts for an image-generation model. Use the conversation only as visual "
+                    "context and follow the latest user request. Return one concise, detailed English image "
+                    "prompt only. Do not mention the conversation, instructions, or unsupported text in the image."},
+                   *context,
+               ]}
+    try:
+        request_data = Request(host + "/chat/completions", data=json.dumps(payload).encode(),
+                               headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}",
+                                        "User-Agent": "second-brain-rag/1.0", "Accept": "application/json"})
+        with urlopen(request_data, timeout=120) as response:
+            result = json.load(response)
+        record(result.get("usage"))
+        prompt = result["choices"][0]["message"]["content"].strip()
+        if not prompt:
+            raise ValueError("빈 이미지 프롬프트")
+        return prompt[:4_000]
+    except HTTPError as exc:
+        raise RuntimeError(f"MathBong 이미지 프롬프트 HTTP {exc.code}") from exc
+    except (OSError, URLError, ValueError, KeyError, IndexError, TypeError, AttributeError) as exc:
+        raise RuntimeError("이미지 프롬프트를 만들지 못했습니다. 서버 설정과 네트워크를 확인하세요.") from exc
+
+
+def generate_image(prompt: str, aspect_ratio: str, model: str | None = None) -> tuple[bytes, str]:
+    """Generate one image through the provider's OpenAI-compatible image API."""
+    key = os.getenv("MATHBONG_API_KEY", "").strip()
+    if not key:
+        raise ValueError(".env의 MATHBONG_API_KEY 설정이 필요합니다.")
+    if aspect_ratio not in ASPECT_SIZES:
+        raise ValueError("지원하지 않는 이미지 비율입니다.")
+    host = os.getenv("MATHBONG_BASE_URL", "https://llm.mathbong.com/v1").rstrip("/")
+    payload = {
+        "model": model or os.getenv("MATHBONG_IMAGE_MODEL", "gpt-image-1"),
+        "prompt": prompt,
+        "size": ASPECT_SIZES[aspect_ratio],
+        "aspect_ratio": aspect_ratio,
+        "n": 1,
+        "response_format": "b64_json",
+    }
+    request = Request(host + "/images/generations", data=json.dumps(payload).encode(),
+                      headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}",
+                               "User-Agent": "second-brain-rag/1.0", "Accept": "application/json"})
+    try:
+        with urlopen(request, timeout=300) as response:
+            result = json.load(response)
+        item = result["data"][0]
+        encoded = item.get("b64_json")
+        if not isinstance(encoded, str):
+            raise ValueError("이미지 데이터가 없습니다.")
+        image = base64.b64decode(encoded, validate=True)
+        if not image:
+            raise ValueError("빈 이미지 데이터입니다.")
+        return image, str(item.get("mime_type") or "image/png")
+    except HTTPError as exc:
+        raise RuntimeError(f"MathBong 이미지 생성 HTTP {exc.code}: API 키, 모델명 또는 서버 상태를 확인하세요.") from exc
+    except (OSError, URLError, ValueError, KeyError, IndexError, TypeError) as exc:
+        raise RuntimeError("MathBong 이미지 생성 응답을 처리하지 못했습니다. 서버 설정과 네트워크를 확인하세요.") from exc
 
 
 def analyze_json(system: str, text: str, model: str | None = None) -> dict:

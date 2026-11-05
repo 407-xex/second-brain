@@ -5,7 +5,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from dashboard.conversations import Conversations
+from dashboard.conversations import Conversations, set_approval_outcome
 from api import server
 
 
@@ -48,6 +48,19 @@ class ConversationTests(unittest.TestCase):
             server._ask_serial(body, None)
             self.assertIn("그건 어떻게 됐어?", ask.call_args.args[0])
             self.assertIn("지난 달 학습 목표", ask.call_args.args[0])
+
+    def test_approval_outcome_persists_on_its_answer_card(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = Conversations(Path(directory) / 'conversations.db')
+            conversation_id = store.create('study')
+            messages = [{"role": "assistant", "content": "계획", "approval": {"id": "a" * 32}}]
+
+            self.assertTrue(set_approval_outcome(messages, 'a' * 32, 'declined'))
+            store.save(conversation_id, messages)
+
+            saved = store.load(conversation_id)['messages'][0]
+            self.assertEqual(saved['approval_outcome'], 'declined')
+            self.assertFalse(set_approval_outcome(messages, 'b' * 32, 'allowed'))
 
 
 if __name__ == "__main__":
