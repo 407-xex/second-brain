@@ -166,6 +166,11 @@ def create_app(settings=None, client=None, folder_picker=None):
             declined = app.state.workflow.decline_plan_approval(identifier, approval_id)
         return {'declined': declined}
 
+    @app.post('/runs/{run_id}/integrate')
+    async def integrate_run(run_id: str):
+        """Apply only a separately reviewed isolated Build result."""
+        return await app.state.service.runner.integrate(run_id)
+
     @app.get('/conversation-project/{identifier}')
     def bound_project(identifier: str):
         return app.state.workflow.state(identifier)

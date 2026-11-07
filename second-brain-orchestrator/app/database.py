@@ -119,3 +119,12 @@ class Database:
                        (result["status"], json.dumps(result, ensure_ascii=False), run_id))
             db.execute("UPDATE projects SET status=?,updated_at=CURRENT_TIMESTAMP WHERE name=?",
                        (result["status"], name))
+
+    def run(self, run_id):
+        with self.connect() as db:
+            row = db.execute('SELECT * FROM runs WHERE id=?', (run_id,)).fetchone()
+        if row is None:
+            return None
+        result = dict(row)
+        result['result'] = json.loads(result['result']) if result['result'] else None
+        return result

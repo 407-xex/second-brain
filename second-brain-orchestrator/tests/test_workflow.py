@@ -89,6 +89,23 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn('- ⬜️ 원본 프로젝트 반영 - 미확인:', result['reply'])
             self.assertFalse(result['completed'])
 
+    async def test_isolated_build_is_not_completed_before_integration(self):
+        with tempfile.TemporaryDirectory() as folder:
+            db = Database(Path(folder)/'db')
+            service = SimpleNamespace(database=db, runner=SimpleNamespace(run=AsyncMock(return_value={
+                'status': 'awaiting_integration', 'verified': False,
+                'files': {'created': ['app.py'], 'modified': [], 'deleted': []}})),
+                selection=SimpleNamespace(json=AsyncMock(return_value={
+                    'passed': True, 'retry': False,
+                    'items': [{'task': '격리 변경 검토', 'status': 'unverified', 'detail': '반영 승인이 남아 있습니다.'}],
+                    'correction': ''})))
+            catalog = SimpleNamespace(scan=AsyncMock())
+            workflow = Workflow(service, catalog)
+            result = await workflow.execute('chat', {'name': 'demo', 'path': folder},
+                                            {'request': '파일을 수정해줘', 'spec': 'app.py를 수정해줘'})
+            self.assertFalse(result['completed'])
+            catalog.scan.assert_not_called()
+
     async def test_build_refreshes_catalog_only_when_files_changed(self):
         with tempfile.TemporaryDirectory() as folder:
             db = Database(Path(folder)/'db')

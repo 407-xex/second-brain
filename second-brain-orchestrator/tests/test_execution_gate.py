@@ -20,15 +20,56 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(protected_changes(before, after), sorted(paths[:-1]))
         self.assertEqual(protected_changes({'tests/test_x.py': 'old'}, {}), ['tests/test_x.py'])
 
-    async def test_missing_policy_uses_direct_execution(self):
+    async def test_missing_policy_uses_isolated_execution(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
+            project = root/'demo'
+            project.mkdir()
+            subprocess.run(['git', 'init'], cwd=project, check=True, capture_output=True)
+            subprocess.run(['git', 'config', 'user.email', 'test@example.com'], cwd=project, check=True)
+            subprocess.run(['git', 'config', 'user.name', 'Test'], cwd=project, check=True)
+            (project/'app.py').write_text('VALUE = 0\n')
+            subprocess.run(['git', 'add', '.'], cwd=project, check=True)
+            subprocess.run(['git', 'commit', '-m', 'baseline'], cwd=project, check=True, capture_output=True)
             settings = Settings('test', 'planner', root/'data/db', root/'projects', review_model='reviewer')
-            runner = Runner(settings, Database(settings.database))
-            runner._run = AsyncMock(return_value={'status': 'success'})
+            db = Database(settings.database)
+            db.register('demo', project)
+            runner = Runner(settings, db)
+            async def implement(*args, worktree=None, **kwargs):
+                self.assertNotEqual(worktree, project)
+                (worktree/'app.py').write_text('VALUE = 1\n')
+                return {'status': 'success', 'files': {'created': [], 'modified': ['app.py'], 'deleted': []}, 'run_id': 'worker'}
+            runner._run = AsyncMock(side_effect=implement)
             result = await runner.run('chat', 'demo', 'fix')
-            self.assertEqual(result['status'], 'success')
-            runner._run.assert_awaited_once_with('chat', 'demo', 'fix')
+            self.assertEqual(result['status'], 'awaiting_integration')
+            self.assertEqual((project/'app.py').read_text(), 'VALUE = 0\n')
+            self.assertTrue(Path(result['diff_path']).is_file())
+
+    async def test_isolated_worker_failure_leaves_original_unchanged(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            project = root/'demo'
+            project.mkdir()
+            def git(*args):
+                subprocess.run(['git', *args], cwd=project, check=True, capture_output=True)
+            git('init')
+            git('config', 'user.email', 'test@example.com')
+            git('config', 'user.name', 'Test')
+            (project/'app.py').write_text('VALUE = 0\n')
+            git('add', '.')
+            git('commit', '-m', 'baseline')
+            settings = Settings('test', 'planner', root/'data/db', root/'projects')
+            db = Database(settings.database)
+            db.register('demo', project)
+            runner = Runner(settings, db)
+            async def fail(*args, worktree=None, **kwargs):
+                (worktree/'app.py').write_text('BROKEN = True\n')
+                return {'status': 'error', 'files': {'created': [], 'modified': ['app.py'], 'deleted': []},
+                        'run_id': 'worker'}
+            runner._run = AsyncMock(side_effect=fail)
+            result = await runner.run('chat', 'demo', 'break')
+            self.assertEqual(result['status'], 'error')
+            self.assertEqual((project/'app.py').read_text(), 'VALUE = 0\n')
 
     async def test_draft_policy_still_blocks_worker(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -43,6 +84,39 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(result['verified'])
             self.assertIn('GATE_POLICY_DRAFT', result['message'])
             runner._run.assert_not_called()
+
+    async def test_integration_refuses_changed_original_then_applies_approved_patch(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            project = root/'demo'
+            project.mkdir()
+            def git(*args):
+                return subprocess.run(['git', *args], cwd=project, check=True, capture_output=True)
+            git('init')
+            git('config', 'user.email', 'test@example.com')
+            git('config', 'user.name', 'Test')
+            (project/'app.py').write_text('VALUE = 0\n')
+            git('add', '.')
+            git('commit', '-m', 'baseline')
+            settings = Settings('test', 'planner', root/'data/db', root/'projects')
+            db = Database(settings.database)
+            db.register('demo', project)
+            runner = Runner(settings, db)
+            original_state = await runner.git_state(project)
+            patch = root/'change.patch'
+            patch.write_text('diff --git a/app.py b/app.py\nindex 4b7a43c..b5e0f9c 100644\n--- a/app.py\n+++ b/app.py\n@@ -1 +1 @@\n-VALUE = 0\n+VALUE = 1\n')
+            run_id = 'run-1'
+            db.start(run_id, 'chat', 'demo', project, patch)
+            db.finish(run_id, 'demo', {'status': 'awaiting_integration', 'diff_path': str(patch),
+                                       'original_state': original_state})
+            (project/'note.txt').write_text('user change\n')
+            conflict = await runner.integrate(run_id)
+            self.assertEqual(conflict['status'], 'conflict')
+            self.assertEqual((project/'app.py').read_text(), 'VALUE = 0\n')
+            (project/'note.txt').unlink()
+            applied = await runner.integrate(run_id)
+            self.assertEqual(applied['status'], 'integrated')
+            self.assertEqual((project/'app.py').read_text(), 'VALUE = 1\n')
 
     async def test_repro_then_independent_checks_and_protected_files(self):
         for tamper in (False, True):

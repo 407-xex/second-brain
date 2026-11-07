@@ -203,7 +203,8 @@ class Workflow:
             result['execution_seconds'] = round(time.monotonic() - started, 2)
             report(f"OpenCode 실행 완료 · {result['execution_seconds']}초")
             changes = result.get('files', {})
-            if any(changes.get(kind) for kind in ('created', 'modified', 'deleted')):
+            if result.get('status') != 'awaiting_integration' and any(
+                    changes.get(kind) for kind in ('created', 'modified', 'deleted')):
                 task = asyncio.create_task(self.refresh_catalog(project))
                 self.refresh_tasks.add(task)
                 task.add_done_callback(self.refresh_tasks.discard)
@@ -260,7 +261,7 @@ class Workflow:
             if verdict.passed:
                 report('OpenCode 성공 보고 · 작업 완료')
                 return {'handled':True,'reply':checklist_reply(verdict.items),'runs':runs,'reviews':reviews,
-                        'plan':pending['spec'], 'completed':result.get('verified') is not True}
+                        'plan':pending['spec'], 'completed':result.get('status') != 'awaiting_integration'}
             if not verdict.retry:
                 return failure(checklist_reply(verdict.items))
             if attempt == 1:
