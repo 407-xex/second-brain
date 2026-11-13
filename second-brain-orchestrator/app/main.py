@@ -57,8 +57,11 @@ def create_app(settings=None, client=None, folder_picker=None):
         app.state.service = Service(config, database, Runner(config, database), provider)
         app.state.catalog = Catalog(config, database, provider)
         app.state.workflow = Workflow(app.state.service, app.state.catalog)
+        from .github import GitHub
+        app.state.github = GitHub(database)
         app.state.folder_picker = folder_picker or FolderPicker()
         yield
+        app.state.github.close()
         tasks = list(app.state.service.tasks) + list(app.state.workflow.refresh_tasks)
         for task in tasks:
             task.cancel()
@@ -71,6 +74,27 @@ def create_app(settings=None, client=None, folder_picker=None):
     @app.get('/projects')
     def projects():
         return app.state.service.database.projects()
+
+    @app.get('/github/auth')
+    def github_auth():
+        return app.state.github.auth()
+
+    @app.post('/github/login')
+    def github_login():
+        try:
+            return app.state.github.start_login()
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from None
+
+    @app.post('/projects/{name}/github')
+    async def github_project(name: str, body: dict):
+        async with app.state.service.runner.locks.setdefault(name, asyncio.Lock()):
+            try:
+                return await asyncio.to_thread(app.state.github.run, name,
+                    str(body.get('action', 'status')), str(body.get('repository', '')),
+                    str(body.get('version', '')))
+            except ValueError as exc:
+                raise HTTPException(400, str(exc)) from None
 
     @app.get('/project-graph')
     def project_graph():
@@ -113,6 +137,16 @@ def create_app(settings=None, client=None, folder_picker=None):
     @app.post('/dispatch')
     async def dispatch(body: DispatchRequest):
         try:
+            if not body.approval_id and not body.staged_action:
+                state = app.state.workflow.state(body.conversation_id)
+                names = state.get('projects', [])
+                if len(names) == 1:
+                    async with app.state.service.runner.locks.setdefault(names[0], asyncio.Lock()):
+                        result = await asyncio.to_thread(app.state.github.chat, body.message, names)
+                else:
+                    result = await asyncio.to_thread(app.state.github.chat, body.message, names)
+                if result is not None:
+                    return result
             return await app.state.workflow.dispatch(body)
         except (OpenAIError,ValueError,OSError):
             raise HTTPException(502,'프로젝트 분석 또는 검토에 실패했습니다. 실행 결과는 작업 기록에서 확인해주세요.') from None
@@ -165,11 +199,6 @@ def create_app(settings=None, client=None, folder_picker=None):
         async with app.state.workflow.locks.setdefault(identifier, asyncio.Lock()):
             declined = app.state.workflow.decline_plan_approval(identifier, approval_id)
         return {'declined': declined}
-
-    @app.post('/runs/{run_id}/integrate')
-    async def integrate_run(run_id: str):
-        """Apply only a separately reviewed isolated Build result."""
-        return await app.state.service.runner.integrate(run_id)
 
     @app.get('/conversation-project/{identifier}')
     def bound_project(identifier: str):

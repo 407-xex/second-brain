@@ -60,6 +60,34 @@ def project_list():
         raise HTTPException(502,str(exc)) from exc
 
 
+@app.get('/github/auth')
+def github_auth():
+    from llm.orchestrator_bridge import call
+    try:
+        return call('/github/auth')
+    except RuntimeError as exc:
+        raise HTTPException(502, str(exc)) from None
+
+
+@app.post('/github/login')
+def github_login():
+    from llm.orchestrator_bridge import call
+    try:
+        return call('/github/login', {})
+    except RuntimeError as exc:
+        raise HTTPException(502, str(exc)) from None
+
+
+@app.post('/projects/{name}/github')
+def github_project(name: str, body: dict):
+    from llm.orchestrator_bridge import call
+    from urllib.parse import quote
+    try:
+        return call('/projects/' + quote(name, safe='') + '/github', body)
+    except RuntimeError as exc:
+        raise HTTPException(502, str(exc)) from None
+
+
 @app.get('/conversation-project/{identifier}')
 def conversation_project(identifier: str):
     from llm.orchestrator_bridge import call

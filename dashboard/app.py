@@ -412,6 +412,39 @@ with st.sidebar:
     except (OSError,ValueError):
         st.caption('저장된 폴더 목록을 불러오지 못했습니다.')
     st.caption("● API 연결됨" if st.session_state.api_connected else "○ API 연결 안됨")
+    with st.expander('GitHub · 버전 관리'):
+        try:
+            auth = project_api('/github/auth', timeout=10)
+            if auth.get('authenticated'):
+                st.caption('연결된 계정: ' + auth['user'])
+            else:
+                st.caption('GitHub CLI(gh) 인증을 사용합니다.')
+                if st.button('GitHub 연결', disabled=busy):
+                    project_api('/github/login', {})
+                    st.rerun()
+                if auth.get('instructions'):
+                    st.code(auth['instructions'], language=None)
+                st.link_button('브라우저에서 로그인 승인', 'https://github.com/login/device')
+                if st.button('로그인 상태 새로고침'):
+                    st.rerun()
+            github_projects = project_api('/projects')
+            if github_projects:
+                selected = st.selectbox('GitHub 관리 프로젝트', [p['name'] for p in github_projects])
+                repo = st.text_input('GitHub 저장소', placeholder='owner/repository')
+                st.caption('GitHub에서 만든 저장소를 입력하세요. 새 프로젝트는 빈 저장소를 사용하세요.')
+                action = st.selectbox('버전 작업', ['status', 'connect', 'versions', 'diff', 'restore', 'publish'],
+                    format_func=lambda x: {'status':'연결·변경 상태', 'connect':'저장소 연결',
+                        'versions':'버전 목록', 'diff':'현재와 버전 비교', 'restore':'버전 복원', 'publish':'새 버전 업로드'}[x])
+                version = st.text_input('버전', placeholder='v9.0.0')
+                st.caption('업로드는 .gitignore를 제외한 현재 변경을 커밋합니다. 복원 전에는 자동 백업합니다.')
+                if st.button('GitHub 작업 실행', disabled=busy):
+                    with st.spinner('GitHub 작업 중…'):
+                        result = project_api('/projects/' + selected + '/github',
+                            {'action': action, 'repository': repo, 'version': version}, timeout=3600)
+                    st.json(result)
+                st.caption('대화에 프로젝트 하나를 연결하면 “버전 목록 보여줘”, “v7으로 돌려줘”, “v9으로 올려줘”도 가능합니다.')
+        except (OSError, ValueError) as exc:
+            st.error('GitHub 연결 또는 작업 실패: ' + str(exc))
     live_clock()
 
 if current_id is None:

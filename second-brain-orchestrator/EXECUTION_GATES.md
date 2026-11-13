@@ -1,11 +1,8 @@
 # Execution gates
 
-Runner.run uses the full gate for projects with a policy file. Projects without a
-policy still run only in an isolated Git worktree, but do not receive the policy
-reproduction, verification, or independent-review steps. Existing draft or invalid
-policies block execution rather than falling back to direct execution. A non-Git
-project or a project whose worktree cannot be created is blocked with an isolation
-error; it is never run in place.
+Runner.run uses the gate for projects with a policy file. Projects without a
+policy retain direct execution for compatibility. Existing draft or invalid
+policies block execution rather than falling back to direct execution.
 Plan and retrieval do not require execution policies.
 
 ## QA setup
@@ -84,16 +81,6 @@ Expected pre-implementation reproduction failures do not count. Gate command fai
 use the same per-run counter. The hash, count and normalized error are recorded in
 gate.json. Monitoring requires structured tool completion events; unstructured output
 and unsupported event formats remain subject to the overall timebox.
-
-## Explicit integration
-
-An `awaiting_integration` run stores its patch and the original project's starting
-state. After a human has reviewed the diff and verification result, call
-`POST /runs/<run_id>/integrate`. The orchestrator fingerprints the original again
-before applying the stored patch. If tracked or nonignored untracked files changed,
-it returns `INTEGRATION_CONFLICT` and leaves the project untouched. A successful
-apply stages the approved patch in the original worktree; committing remains an
-explicit user action.
 
 ## Feature map
 

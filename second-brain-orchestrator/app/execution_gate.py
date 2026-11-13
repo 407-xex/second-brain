@@ -200,8 +200,6 @@ class ExecutionGate:
             if Path(top).resolve() != root.resolve():
                 raise GateError('REPOSITORY_ROOT_REQUIRED: 등록 폴더를 독립 Git 저장소 루트로 지정하세요.')
             baseline_head = await self.git(root, 'rev-parse', 'HEAD')
-            result['baseline_head'] = baseline_head
-            result['original_state'] = await self.runner.git_state(root)
             # Snapshot tracked + nonignored local work using a private index, preserving the user's index.
             env = dict(os.environ, GIT_INDEX_FILE=str((run_dir / 'index').resolve()))
             env.update(GIT_AUTHOR_NAME='Second Brain', GIT_AUTHOR_EMAIL='local@second-brain',

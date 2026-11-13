@@ -61,116 +61,11 @@ class Runner:
             return {"status": "error", "message": "작업 지시서가 비어 있거나 너무 깁니다."}
         async with self.locks.setdefault(project_name, asyncio.Lock()):
             policy_path = self.settings.database.parent / 'policies' / f'{project_name}.json'
-            # Every Build runs away from the live project, including projects without QA.
+            # Projects without a QA policy retain the original direct execution flow.
             if not policy_path.exists():
-                return await self._run_isolated(conversation, project_name, spec)
+                return await self._run(conversation, project_name, spec)
             from .execution_gate import ExecutionGate
             return await ExecutionGate(self).run(conversation, project_name, spec)
-
-    async def git(self, cwd, *args, env=None):
-        process = await asyncio.create_subprocess_exec(
-            'git', *args, cwd=cwd, env=env, stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.STDOUT)
-        output = await process.communicate()
-        text = output[0].decode('utf-8', errors='replace')
-        if process.returncode:
-            raise ValueError('GIT_ISOLATION: ' + text[-1000:])
-        return text
-
-    async def git_state(self, root):
-        """Fingerprint contents, not just porcelain flags, before an approved apply."""
-        diff = await self.git(root, 'diff', '--binary', 'HEAD')
-        untracked = await self.git(root, 'ls-files', '--others', '--exclude-standard', '-z')
-        digest = hashlib.sha256(diff.encode()).hexdigest()
-        files = {}
-        for value in untracked.split('\0'):
-            if not value:
-                continue
-            path = Path(root) / value
-            if path.is_file() and not path.is_symlink():
-                files[value] = hashlib.sha256(path.read_bytes()).hexdigest()
-        return hashlib.sha256(json.dumps({'diff': digest, 'untracked': files}, sort_keys=True).encode()).hexdigest()
-
-    async def _run_isolated(self, conversation, name, spec):
-        project = next((p for p in self.database.projects() if p['name'] == name), None)
-        root = Path(project['path']) if project else self.settings.projects / name
-        result = {'status': 'blocked', 'verified': False,
-                  'files': {'created': [], 'modified': [], 'deleted': []}}
-        if not root.is_dir():
-            result['message'] = 'ISOLATION_UNAVAILABLE: 등록된 프로젝트 폴더가 없습니다. 원본 실행은 하지 않았습니다.'
-            return result
-        run_id = None
-        try:
-            top = (await self.git(root, 'rev-parse', '--show-toplevel')).strip()
-            if Path(top).resolve() != root.resolve():
-                raise ValueError('ISOLATION_UNAVAILABLE: 등록 폴더가 독립 Git 저장소 루트가 아닙니다. 원본 실행은 하지 않았습니다.')
-            head = (await self.git(root, 'rev-parse', 'HEAD')).strip()
-            run_dir = self.settings.database.parent / 'isolated-runs' / uuid4().hex
-            run_dir.mkdir(parents=True)
-            # Use a private index to capture local work without touching the user's index.
-            env = dict(os.environ, GIT_INDEX_FILE=str((run_dir / 'index').resolve()),
-                       GIT_AUTHOR_NAME='Second Brain', GIT_AUTHOR_EMAIL='local@second-brain',
-                       GIT_COMMITTER_NAME='Second Brain', GIT_COMMITTER_EMAIL='local@second-brain')
-            await self.git(root, 'read-tree', 'HEAD', env=env)
-            await self.git(root, 'add', '-A', env=env)
-            tree = (await self.git(root, 'write-tree', env=env)).strip()
-            baseline = (await self.git(root, 'commit-tree', tree, '-p', head,
-                                       '-m', 'Isolated execution baseline', env=env)).strip()
-            original_state = await self.git_state(root)
-            worktree = (run_dir / 'worktree').resolve()
-            await self.git(root, 'worktree', 'add', '--detach', str(worktree), baseline)
-            result = await self._run(conversation, name, spec, worktree=worktree)
-            run_id = result.get('run_id')
-            result.update(worktree=str(worktree), baseline_head=head,
-                          original_state=original_state, isolation_dir=str(run_dir))
-            if result.get('status') != 'success':
-                result['message'] = result.get('message', 'WORKER_FAILED: 격리 작업이 완료되지 않았습니다.')
-                return result
-            await self.git(worktree, 'add', '-A')
-            diff = await self.git(worktree, 'diff', '--cached', '--binary', baseline)
-            if not diff:
-                result.update(status='blocked', message='EMPTY_CHANGE: 격리 작업에서 저장된 변경이 없습니다.')
-                return result
-            patch = run_dir / 'change.patch'
-            patch.write_text(diff + '\n', encoding='utf-8')
-            result.update(status='awaiting_integration', verified=False,
-                          diff_path=str(patch),
-                          message='격리 작업 결과를 보관했습니다. 원본에는 반영하지 않았습니다. 검토 후 반영 승인을 요청하세요.')
-            return result
-        except (OSError, ValueError) as exc:
-            result['message'] = str(exc)
-            return result
-        finally:
-            # _run records the worker result first; persist the enclosing isolation state too.
-            if run_id:
-                self.database.finish(run_id, name, result)
-
-    async def integrate(self, run_id):
-        record = self.database.run(run_id)
-        if record is None or not isinstance(record.get('result'), dict):
-            return {'status': 'blocked', 'message': 'INTEGRATION_NOT_FOUND: 반영할 실행 기록을 찾지 못했습니다.'}
-        result = record['result']
-        if result.get('status') != 'awaiting_integration' or not result.get('diff_path'):
-            return {'status': 'blocked', 'message': 'INTEGRATION_NOT_READY: 승인 대기 중인 격리 변경이 아닙니다.'}
-        project = next((p for p in self.database.projects() if p['name'] == record['project_name']), None)
-        if project is None:
-            return {'status': 'blocked', 'message': 'INTEGRATION_PROJECT_MISSING: 원본 프로젝트를 찾지 못했습니다.'}
-        root = Path(project['path'])
-        patch = Path(result['diff_path'])
-        async with self.locks.setdefault(record['project_name'], asyncio.Lock()):
-            try:
-                if not patch.is_file():
-                    raise ValueError('INTEGRATION_PATCH_MISSING: 보관된 변경 patch가 없습니다.')
-                if await self.git_state(root) != result.get('original_state'):
-                    raise ValueError('INTEGRATION_CONFLICT: 작업 시작 후 원본 프로젝트가 변경되었습니다. 자동 반영하지 않았습니다. diff를 재검토하세요.')
-                await self.git(root, 'apply', '--index', '--binary', str(patch))
-                result.update(status='integrated', integrated=True,
-                              message='승인된 격리 변경을 원본 작업 트리에 적용했습니다.')
-                self.database.finish(run_id, record['project_name'], result)
-                return result
-            except (OSError, ValueError) as exc:
-                return {'status': 'conflict', 'message': str(exc), 'run_id': run_id,
-                        'diff_path': result.get('diff_path')}
 
     async def _run(self, conversation, name, spec, *, worktree=None, port=None, breaker=None):
         settings = self.settings

@@ -150,9 +150,7 @@ python -m unittest discover -s tests -v
 생성/수정, 종료 오류, 미설치, 시간 초과를 검증합니다. 실제 API 과금은 발생하지 않습니다.
 # Execution verification
 
-Every Build runs in an isolated Git worktree; OpenCode never runs in the registered
-project folder. Projects with a QA policy also require `REVIEW_MODEL` and pass the
-full verification gate. Changes remain in the isolated worktree for explicit
-integration; they are not automatically applied to the project. A project that
-cannot create an isolated Git worktree is blocked rather than run directly.
+Projects with a QA policy use gated Build and require `REVIEW_MODEL`. Projects without a policy retain direct execution.
+Missing prerequisites block execution. Verified changes remain in an isolated
+worktree for explicit integration; they are not automatically applied to the project.
 See [EXECUTION_GATES.md](EXECUTION_GATES.md) for setup and enforcement boundaries.
